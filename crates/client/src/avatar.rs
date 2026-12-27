@@ -5,7 +5,11 @@ use crate::{
     people::{Fabric, People, hair_of, to_mesh},
     shell,
 };
-use bevy::prelude::*;
+use bevy::{
+    camera::{RenderTarget, visibility::RenderLayers},
+    prelude::*,
+    render::render_resource::TextureFormat,
+};
 use face::{
     Expression, Look,
     model::{self, Cut, Item, Kit, Shape},
@@ -17,6 +21,11 @@ const CAMERA_DISTANCE: f32 = 0.74;
 const DROPS: usize = 6;
 /// Nothing further down than this is ever in the picture.
 const FLOOR: f32 = -0.36;
+
+/// The avatar itself is on a layer of its own, because it does not see itself.
+const SELF: RenderLayers = RenderLayers::layer(1);
+/// Half the angle that the reflection in the eyes covers, across and up.
+const MIRROR_ANGLE: Vec2 = Vec2::new(1.12, 0.85);
 
 #[derive(Component)]
 pub struct Rig;
@@ -33,10 +42,16 @@ pub enum Part {
     Outfit,
     Teeth,
     Tongue,
-    Eye { left: bool },
+    Eye {
+        left: bool,
+    },
+    /// The wet surface of the eye, which mirrors what is in front.
+    Mirror {
+        left: bool,
+    },
 }
 
-const PARTS: [Part; 11] = [
+const PARTS: [Part; 13] = [
     Part::Skin,
     Part::Wounds,
     Part::Beard,
@@ -48,6 +63,8 @@ const PARTS: [Part; 11] = [
     Part::Tongue,
     Part::Eye { left: true },
     Part::Eye { left: false },
+    Part::Mirror { left: true },
+    Part::Mirror { left: false },
 ];
 
 #[derive(Component)]
@@ -122,6 +139,7 @@ impl Person {
             Part::Teeth => kit.worn(Item::Teeth, &self.teeth, mesh),
             Part::Tongue => kit.worn(Item::Tongue, &self.tongue, mesh),
             Part::Eye { .. } => model::eyeball(pose.pupil, pose.blood),
+            Part::Mirror { left } => mirror(kit.eye(mesh, left), gaze(pose)),
         }
     }
 }
@@ -137,8 +155,8 @@ fn material(part: Part, fabric: &Fabric) -> Option<&Handle<StandardMaterial>> {
         Part::Teeth => &fabric.teeth,
         Part::Tongue => &fabric.tongue,
         Part::Eye { .. } => &fabric.eyes,
-        // This is the same for everyone.
-        Part::Wounds => return None,
+        // These are the same for everyone.
+        Part::Wounds | Part::Mirror { .. } => return None,
     })
 }
 
@@ -150,6 +168,45 @@ fn gaze(pose: &Expression) -> Quat {
     head * Quat::from_euler(EulerRot::YXZ, gaze.x, -gaze.y, 0.0)
 }
 
+/// The cornea, with the picture of what lies ahead laid over it the way that
+/// a small round mirror would show it to the camera.
+fn mirror(center: Vec3, gaze: Quat) -> Shape {
+    const RINGS: usize = 9;
+    const AROUND: usize = 28;
+    const EDGE: f32 = 0.60;
+    let camera = Vec3::new(0.0, 0.0, CAMERA_DISTANCE);
+    let mut shape = Shape::default();
+    for ring in 0..=RINGS {
+        for i in 0..=AROUND {
+            let angle = ring as f32 / RINGS as f32 * EDGE;
+            let (sin, cos) = (i as f32 / AROUND as f32 * PI * 2.0).sin_cos();
+            let normal = gaze * Vec3::new(angle.sin() * cos, angle.sin() * sin, angle.cos());
+            let at = center + normal * model::EYE_RADIUS * 1.056;
+            let view = (camera - at).normalize();
+            let seen = normal * (2.0 * normal.dot(view)) - view;
+            let spot = Vec2::new(-seen.x, -seen.y)
+                / seen.z.max(0.05)
+                / Vec2::new(MIRROR_ANGLE.x.tan(), MIRROR_ANGLE.y.tan());
+            // Fades out towards its rim and that of the picture.
+            let rim = 1.0 - (angle / EDGE).powi(4);
+            let edge = (1.0 - spot.abs().max_element()).clamp(0.0, 0.15) / 0.15;
+            shape.positions.push(at.to_array());
+            shape.normals.push(normal.to_array());
+            shape.tangents.push([1.0, 0.0, 0.0, 1.0]);
+            shape.uvs.push((spot * 0.5 + 0.5).to_array());
+            shape.colors.push([1.0, 1.0, 1.0, rim * edge]);
+            if ring > 0 && i > 0 {
+                let here = (ring * (AROUND + 1) + i) as u32;
+                let inner = here - AROUND as u32 - 1;
+                shape
+                    .indices
+                    .extend([inner - 1, here - 1, here, inner - 1, here, inner]);
+            }
+        }
+    }
+    shape
+}
+
 pub fn setup(
     mut commands: Commands,
     mut people: ResMut<People>,
@@ -157,6 +214,19 @@ pub fn setup(
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
+    let picture = images.add(Image::new_target_texture(
+        512,
+        320,
+        TextureFormat::Rgba8UnormSrgb,
+        None,
+    ));
+    let mirrors = materials.add(StandardMaterial {
+        base_color: Color::linear_rgba(1.0, 1.0, 1.0, 0.5),
+        base_color_texture: Some(picture.clone()),
+        alpha_mode: AlphaMode::Add,
+        unlit: true,
+        ..default()
+    });
     let wounds = materials.add(StandardMaterial {
         base_color_texture: Some(people.wounds(&mut images)),
         alpha_mode: AlphaMode::Mask(1.0),
@@ -172,17 +242,20 @@ pub fn setup(
         ..default()
     });
     let drop = meshes.add(Sphere::new(1.0));
+    let both = RenderLayers::from_layers(&[0, 1]);
     commands
         .spawn((Rig, Transform::default(), Visibility::default()))
         .with_children(|rig| {
             for part in PARTS {
                 let material = match part {
+                    Part::Mirror { .. } => mirrors.clone(),
                     Part::Wounds => wounds.clone(),
                     _ => default(),
                 };
                 rig.spawn((
                     part,
-                    Mesh3d(meshes.add(to_mesh(model::eyeball(1.0, 0.0)))),
+                    SELF,
+                    Mesh3d(meshes.add(to_mesh(mirror(Vec3::ZERO, Quat::IDENTITY)))),
                     MeshMaterial3d(material),
                     bevy::camera::visibility::NoFrustumCulling,
                 ));
@@ -190,6 +263,7 @@ pub fn setup(
             for i in 0..DROPS {
                 rig.spawn((
                     Drop(i),
+                    SELF,
                     Mesh3d(drop.clone()),
                     MeshMaterial3d(wet.clone()),
                     Transform::from_scale(Vec3::ZERO),
@@ -197,6 +271,7 @@ pub fn setup(
             }
             rig.spawn((
                 Camera3d::default(),
+                both.clone(),
                 Projection::from(PerspectiveProjection {
                     fov: 0.42,
                     near: 0.05,
@@ -206,6 +281,25 @@ pub fn setup(
                 bevy::core_pipeline::tonemapping::Tonemapping::AcesFitted,
                 Transform::from_xyz(0.0, 0.0, CAMERA_DISTANCE)
                     .looking_at(Vec3::new(0.0, -0.018, 0.0), Vec3::Y),
+            ));
+            // What the avatar sees, for the reflection in its eyes.
+            rig.spawn((
+                Camera3d::default(),
+                Camera {
+                    order: -1,
+                    ..default()
+                },
+                RenderTarget::from(picture),
+                Msaa::Off,
+                bevy::core_pipeline::tonemapping::Tonemapping::AcesFitted,
+                Projection::from(PerspectiveProjection {
+                    fov: MIRROR_ANGLE.y * 2.0,
+                    aspect_ratio: MIRROR_ANGLE.x.tan() / MIRROR_ANGLE.y.tan(),
+                    near: 0.05,
+                    far: 60.0,
+                    ..default()
+                }),
+                Transform::from_translation(model::EYES_AT).looking_to(Vec3::Z, Vec3::Y),
             ));
             // A soft key light that travels with the face, or it would be
             // unreadable in dark corners.
@@ -223,6 +317,7 @@ pub fn setup(
                     shadow_normal_bias: 0.6,
                     ..default()
                 },
+                both.clone(),
                 Transform::from_xyz(-0.42, 0.40, 0.70).looking_at(Vec3::ZERO, Vec3::Y),
             ));
             for (at, intensity, color) in [
@@ -249,6 +344,7 @@ pub fn setup(
                         color,
                         ..default()
                     },
+                    both.clone(),
                     Transform::from_translation(at),
                 ));
             }
@@ -260,6 +356,7 @@ pub fn setup(
                     color: Color::srgb(1.0, 0.72, 0.35),
                     ..default()
                 },
+                both.clone(),
                 Transform::from_xyz(-0.10, -0.22, 0.50),
             ));
         });
@@ -271,6 +368,7 @@ pub fn setup(
             color: Color::srgb(1.0, 0.8, 0.5),
             ..default()
         },
+        both,
         Transform::default(),
     ));
 }
