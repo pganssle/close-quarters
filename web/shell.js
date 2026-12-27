@@ -1,0 +1,619 @@
+// Everything around the 3D view: menu, HUD, input, sound and connections.
+// crates/client/src/shell.rs lists what the game calls on `window.shell`.
+
+import { decode } from "./link.js";
+import { Hosting, Joining } from "./peers.js";
+
+/** Set once the game has loaded: runs a match. See crates/client/src/host.rs. */
+let Host = null;
+let game = null;
+/** The invite this page was opened with, if any. */
+let invited = null;
+
+window.shell = (() => {
+  const $ = (id) => document.getElementById(id);
+  const query = new URLSearchParams(location.search);
+  // Read on every frame, so that scripts can change them without a reload.
+  const debug = (key) => new URLSearchParams(location.search).get(key);
+  const saved = {
+    get: (key, fallback) => localStorage.getItem(`sps.${key}`) ?? fallback,
+    set: (key, value) => localStorage.setItem(`sps.${key}`, value),
+  };
+  const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
+
+  // --- Menu -------------------------------------------------------------
+
+  const randomLook = () => crypto.getRandomValues(new Uint32Array(1))[0];
+  let look = Number(saved.get("look", randomLook())) >>> 0;
+  saved.set("look", look);
+  $("name").value = query.get("name") ?? saved.get("name", "");
+  $("sensitivity").value = saved.get("sensitivity", 1);
+  $("sensitivity").addEventListener("input", (e) => saved.set("sensitivity", e.target.value));
+  $("reroll").addEventListener("click", () => {
+    look = randomLook();
+    saved.set("look", look);
+  });
+  $("menu").addEventListener("submit", (event) => {
+    event.preventDefault();
+    if ($("join").disabled) return;
+    saved.set("name", $("name").value);
+    sound.unlock();
+    $("problem").textContent = "";
+    if (invited) {
+      copy($("reply-link"));
+      $("join").textContent = "Copied. Copy again";
+      $("intro").textContent = "Send your reply to whoever invited you. " +
+        "The game starts here as soon as they open it.";
+    } else {
+      net.host({
+        map: Number($("map-choice").value),
+        players: Number($("players").value),
+        minutes: Number(query.get("minutes") ?? $("minutes").value),
+      });
+      capture();
+    }
+  });
+
+  function showMenu(problem) {
+    net.stop();
+    if (document.pointerLockElement) document.exitPointerLock();
+    // An invite works once, so what is left is to start a game of one's own.
+    invited = null;
+    history.replaceState(null, "", location.pathname + location.search);
+    prepareMenu();
+    $("menu").hidden = false;
+    for (const id of ["hud", "scores", "invite"]) $(id).hidden = true;
+    $("problem").textContent = problem;
+  }
+
+  function prepareMenu() {
+    $("settings").hidden = invited !== null;
+    $("reply-link").hidden = true;
+    $("join").disabled = Host === null || invited !== null;
+    $("join").textContent = Host === null ? "Loading…" : "Start a game";
+    if (invited === null) {
+      $("intro").textContent = "You are in a firefight. This is your face.";
+      return;
+    }
+    $("intro").textContent = "You have been invited to a firefight. This is your face.";
+    if (Host === null) return;
+    $("join").textContent = "Preparing…";
+    net.join(invited).then((reply) => {
+      $("reply-link").value = linkTo(reply);
+      $("reply-link").hidden = false;
+      $("join").disabled = false;
+      $("join").textContent = "Copy your reply link";
+    }, (error) => showMenu(error.message));
+  }
+
+  // --- Links ------------------------------------------------------------
+  // The part after # never leaves the browser, so whatever serves this page
+  // does not learn who plays with whom.
+
+  const linkTo = (text) => location.origin + location.pathname + "#" + text;
+  const textOf = (link) => link.trim().split("#").at(-1);
+
+  function copy(field) {
+    field.select();
+    // The clipboard API only exists on https and localhost.
+    if (navigator.clipboard) navigator.clipboard.writeText(field.value).catch(() => {});
+    else document.execCommand("copy");
+  }
+  $("copy-invite").addEventListener("click", () => {
+    copy($("invite-link"));
+    $("invite-status").textContent = "Copied.";
+  });
+  $("invite").addEventListener("submit", (event) => {
+    event.preventDefault();
+    net.accept(textOf($("reply").value)).catch(() => {});
+    $("reply").value = "";
+  });
+
+  // A reply that is opened as a link lands in a new tab, which hands it to
+  // the tab that runs the match.
+  const tabs = new BroadcastChannel("second-person-shooter");
+  tabs.onmessage = async ({ data }) => {
+    if (data.reply === undefined || !net.hosting()) return;
+    const answer = (status, text) => tabs.postMessage({ about: data.reply, status, text });
+    try {
+      const done = net.accept(data.reply);
+      answer("trying", "Connecting…");
+      await done;
+      answer("done", "They are in. You can close this tab.");
+    } catch (error) {
+      answer("failed", error.message);
+    }
+  };
+  function passOn(reply) {
+    $("menu").hidden = true;
+    $("returned").hidden = false;
+    const say = (text) => ($("returned-status").textContent = text);
+    say("Looking for your game…");
+    const lost = setTimeout(() => {
+      say("Your game is not open in this browser. If it is open in another one, paste this link there.");
+    }, 1500);
+    tabs.onmessage = ({ data }) => {
+      if (data.about !== reply) return;
+      clearTimeout(lost);
+      say(data.text);
+      if (data.status === "done") window.close(); // Only works in some browsers.
+    };
+    tabs.postMessage({ reply });
+  }
+
+  // --- Input ------------------------------------------------------------
+
+  const canvas = $("game");
+  const held = new Set();
+  let turned = 0;
+  let firing = false;
+  let clicked = false;
+  let reload = false;
+  let select = -1;
+  let heldWeapon = 1;
+  let owned = [];
+  let lastTake = performance.now();
+
+  const playing = () => $("menu").hidden;
+  function capture() {
+    // Rejected when asked too soon after Esc. The next click tries again.
+    canvas.requestPointerLock()?.catch?.(() => {});
+  }
+  document.addEventListener("pointerlockchange", () => {
+    const locked = document.pointerLockElement === canvas;
+    if (!locked) firing = false;
+    showControls();
+  });
+  /** Offers what the player can do while the mouse is free. */
+  function showControls() {
+    const free = playing() && document.pointerLockElement !== canvas;
+    $("unlocked").hidden = !free;
+    $("invite").hidden = !free || !net.hosting();
+  }
+  document.addEventListener("mousemove", (event) => {
+    if (document.pointerLockElement === canvas) {
+      turned -= event.movementX * 0.0022 * Number($("sensitivity").value);
+    }
+  });
+  document.addEventListener("mousedown", (event) => {
+    if (!playing() || event.target.closest(".panel")) return;
+    if (document.pointerLockElement !== canvas) return capture();
+    if (event.button === 0) firing = clicked = true;
+  });
+  document.addEventListener("mouseup", (event) => {
+    if (event.button === 0) firing = false;
+  });
+  document.addEventListener("contextmenu", (event) => {
+    if (playing() && !event.target.closest(".panel")) event.preventDefault();
+  });
+  document.addEventListener("wheel", (event) => {
+    if (!playing() || event.deltaY === 0) return;
+    const step = event.deltaY > 0 ? 1 : 3;
+    for (let i = 1, at = heldWeapon; i < 4; i++) {
+      at = (at + step) % 4;
+      if (owned[at]) {
+        select = heldWeapon = at;
+        break;
+      }
+    }
+  });
+  document.addEventListener("keydown", (event) => {
+    if (!playing() || event.ctrlKey || event.metaKey || event.altKey) return;
+    if (event.target.closest(".panel")) return;
+    if (/^(Tab|Space|Arrow)/.test(event.code)) event.preventDefault();
+    if (event.repeat) return;
+    held.add(event.code);
+    if (event.code === "Space") clicked = true;
+    if (event.code === "KeyR") reload = true;
+    if (/^Digit[1-4]$/.test(event.code)) select = Number(event.code.at(-1)) - 1;
+    if (event.code === "Tab") showScores();
+  });
+  document.addEventListener("keyup", (event) => {
+    held.delete(event.code);
+    if (event.code === "Tab") showScores();
+  });
+  window.addEventListener("blur", () => {
+    held.clear();
+    firing = false;
+    showScores();
+  });
+
+  function takeControls() {
+    const now = performance.now();
+    const seconds = Math.min(0.1, (now - lastTake) / 1000);
+    lastTake = now;
+    const axis = (plus, minus) =>
+      plus.some((k) => held.has(k)) - minus.some((k) => held.has(k));
+    const controls = {
+      x: axis(["KeyD"], ["KeyA"]),
+      y: axis(["KeyW", "ArrowUp"], ["KeyS", "ArrowDown"]),
+      turn: turned + axis(["ArrowLeft"], ["ArrowRight"]) * seconds * 2.2,
+      sprint: held.has("ShiftLeft") || held.has("ShiftRight"),
+      fire: firing || clicked || held.has("Space"),
+      reload,
+      select,
+    };
+    turned = 0;
+    clicked = reload = false;
+    select = -1;
+    return controls;
+  }
+
+  // --- Network ----------------------------------------------------------
+
+  const net = (() => {
+    const SNAPSHOT_TAG = 3; // Position of `Snapshot` in the ServerMsg enum.
+    /** The connection number of the player whose browser runs the match. */
+    const SELF = 0;
+    let inbox = [];
+    let joinPending = false;
+    /** How to reach the match, wherever it runs: {send, stop}. */
+    let link = null;
+    let hosting = null;
+
+    function deliver(bytes) {
+      inbox.push(bytes);
+      // Nobody reads while the tab is in the background. Old snapshots are
+      // worthless, but everything else still matters.
+      if (inbox.length > 60) {
+        inbox = inbox.filter((b, i) => b[0] !== SNAPSHOT_TAG || i > 55);
+      }
+    }
+    function begin() {
+      inbox = [];
+      joinPending = true;
+      $("menu").hidden = true;
+      showControls();
+    }
+
+    /** Runs a match in this tab. */
+    function host({ map, players, minutes }) {
+      const match = new Host(map, players, minutes, randomLook());
+      hosting = new Hosting({
+        invite: (text) => ($("invite-link").value = linkTo(text)),
+        opened() {},
+        message: (id, bytes) => match.receive(id, bytes),
+        closed: (id) => match.disconnect(id),
+      });
+      hosting.invite().catch((error) => ($("invite-status").textContent = error.message));
+
+      // Browsers slow down timers of tabs in the background, but not those of
+      // workers. The match must not stop while the host sends out invites.
+      const source = "setInterval(() => postMessage(0), 1000 / 60)";
+      const metronome = new Worker(URL.createObjectURL(new Blob([source])));
+      let last = performance.now();
+      metronome.onmessage = () => {
+        const now = performance.now();
+        for (const [to, bytes] of match.advance((now - last) / 1000)) {
+          if (to === SELF) deliver(bytes);
+          else hosting?.send(to, bytes);
+        }
+        last = now;
+      };
+      link = {
+        // Copied, because the bytes are a view into the same memory that the
+        // match is about to allocate from.
+        send: (bytes) => match.receive(SELF, bytes.slice()),
+        stop() {
+          metronome.terminate();
+          hosting.stop();
+          hosting = null;
+        },
+      };
+      begin();
+    }
+
+    /** Answers an invite. Resolves to the reply that the host has to open. */
+    function join(invite) {
+      const joining = new Joining({
+        opened: begin,
+        message: deliver,
+        closed: () => link === joining && showMenu("The host has left, or the connection was lost."),
+      });
+      link = joining;
+      return joining.start(invite);
+    }
+
+    async function accept(reply) {
+      const say = (text) => ($("invite-status").textContent = text);
+      say("Connecting…");
+      try {
+        await hosting.accept(reply);
+        say("They are in. The link above is now for the next player.");
+      } catch (error) {
+        say(error.message);
+        throw error;
+      }
+    }
+
+    return {
+      host,
+      join,
+      accept,
+      hosting: () => hosting !== null,
+      stop() {
+        const old = link;
+        link = null;
+        old?.stop();
+      },
+      send: (bytes) => link?.send(bytes),
+      receive: () => inbox.shift(),
+      takeJoin() {
+        if (!joinPending) return undefined;
+        joinPending = false;
+        return $("name").value;
+      },
+    };
+  })();
+  window.addEventListener("pagehide", () => net.stop());
+
+  // --- HUD --------------------------------------------------------------
+
+  let latest = null;
+  const scale = (id, amount) => ($(id).style.transform = `scaleX(${clamp(amount, 0, 1)})`);
+  const text = (id, value) => {
+    if ($(id).textContent !== String(value)) $(id).textContent = value;
+  };
+
+  function hud(state) {
+    if (!playing()) return;
+    latest = state;
+    owned = state.weapons.map((w) => w.owned);
+    heldWeapon = state.weapons.findIndex((w) => w.held);
+    $("hud").hidden = false;
+    $("hud").classList.toggle("low", state.health < 35);
+    const seconds = Math.max(0, Math.ceil(state.timeLeft));
+    text("time", `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`);
+    text("map", state.intermission ? "until the next match" : state.map);
+    text("health", Math.ceil(state.health));
+    scale("health-bar", state.health / 100);
+    scale("sprint-bar", state.sprint);
+    text("weapon", state.weapon);
+    const usesAmmo = state.magazine > 0;
+    text("loaded", usesAmmo ? state.loaded : "–");
+    $("loaded").classList.toggle("empty", usesAmmo && state.loaded === 0);
+    text("reserve", usesAmmo ? `/ ${state.reserve}` : "");
+    scale("reload-bar", state.reloading ?? 0);
+    if ($("slots").children.length !== state.weapons.length) {
+      $("slots").replaceChildren(...state.weapons.map((w, i) => {
+        const item = document.createElement("li");
+        item.textContent = `${i + 1} ${w.name}`;
+        return item;
+      }));
+    }
+    state.weapons.forEach((w, i) => {
+      $("slots").children[i].className = `${w.owned ? "owned" : ""} ${w.held ? "held" : ""}`;
+    });
+    sound.heartbeat(state.respawn === null && !state.intermission ? state.health : 100);
+    showScores();
+  }
+
+  function showScores() {
+    const over = latest?.intermission ?? false;
+    const show = playing() && latest !== null && (over || held.has("Tab"));
+    $("scores").hidden = !show;
+    if (!show) return;
+    const winner = latest.players[0];
+    text("scores-title", over ? `${winner.name} ${winner.me ? "(you) won" : "won"}` : "Scores");
+    $("score-rows").replaceChildren(...latest.players.map((p) => {
+      const row = document.createElement("tr");
+      row.className = `${p.me ? "me" : ""} ${p.bot ? "bot" : ""}`;
+      row.append(...[p.name, p.kills, p.deaths].map((value) => {
+        const cell = document.createElement("td");
+        cell.textContent = value;
+        return cell;
+      }));
+      return row;
+    }));
+  }
+
+  function announce(message, stay = false) {
+    const element = $("announcement");
+    element.textContent = message;
+    element.classList.remove("show", "stay");
+    void element.offsetWidth; // Restarts the animation.
+    element.classList.add(stay ? "stay" : "show");
+  }
+
+  function feed(killer, weapon, victim, mine) {
+    const item = document.createElement("li");
+    item.textContent = `${killer} [${weapon}] ${victim}`;
+    item.classList.toggle("mine", mine);
+    item.addEventListener("animationend", () => item.remove());
+    $("feed").append(item);
+    while ($("feed").children.length > 5) $("feed").firstChild.remove();
+  }
+
+  // --- Sound ------------------------------------------------------------
+  // All synthesised, so there are no files to load.
+
+  const sound = (() => {
+    let context = null;
+    let output = null;
+    let noise = null;
+    let nextBeat = 0;
+
+    function unlock() {
+      if (context) return void context.resume();
+      context = new AudioContext();
+      output = new DynamicsCompressorNode(context, { threshold: -14, ratio: 6 });
+      output.connect(new GainNode(context, { gain: 0.7 })).connect(context.destination);
+      noise = context.createBuffer(1, context.sampleRate, context.sampleRate);
+      const samples = noise.getChannelData(0);
+      for (let i = 0; i < samples.length; i++) samples[i] = Math.random() * 2 - 1;
+    }
+
+    // Volume envelope: jumps to `peak`, dies away over `length` seconds.
+    function envelope(to, at, peak, length, attack = 0.002) {
+      const gain = new GainNode(context, { gain: 0 });
+      gain.gain.setValueAtTime(0.0001, at);
+      gain.gain.exponentialRampToValueAtTime(peak, at + attack);
+      gain.gain.exponentialRampToValueAtTime(0.0001, at + attack + length);
+      gain.connect(to);
+      return gain;
+    }
+    function hiss(to, delay, peak, length, type, from, until = from, q = 0.8) {
+      const at = context.currentTime + delay;
+      const source = new AudioBufferSourceNode(context, { buffer: noise, loop: true });
+      const filter = new BiquadFilterNode(context, { type, frequency: from, Q: q });
+      filter.frequency.setValueAtTime(from, at);
+      filter.frequency.exponentialRampToValueAtTime(until, at + length);
+      source.connect(filter).connect(envelope(to, at, peak, length));
+      source.start(at, Math.random() * 0.9);
+      source.stop(at + length + 0.05);
+    }
+    function tone(to, delay, peak, length, type, from, until = from, attack = 0.004) {
+      const at = context.currentTime + delay;
+      const source = new OscillatorNode(context, { type, frequency: from });
+      source.frequency.setValueAtTime(from, at);
+      source.frequency.exponentialRampToValueAtTime(until, at + length);
+      source.connect(envelope(to, at, peak, length, attack));
+      source.start(at);
+      source.stop(at + length + attack + 0.05);
+    }
+    // A voice: a buzz shaped by two resonances of the mouth.
+    function voice(to, delay, peak, length, from, until, formants) {
+      for (const frequency of formants) {
+        const mouth = new BiquadFilterNode(context, { type: "bandpass", frequency, Q: 5 });
+        mouth.connect(to);
+        tone(mouth, delay, peak * 2.2, length, "sawtooth", from, until, 0.02);
+      }
+    }
+
+    const vary = (value) => value * (0.93 + Math.random() * 0.14);
+    const effects = {
+      pistol(to) {
+        hiss(to, 0, 1.1, 0.16, "lowpass", vary(5200), 500);
+        tone(to, 0, 0.9, 0.12, "triangle", vary(210), 50);
+      },
+      shotgun(to) {
+        hiss(to, 0, 1.6, 0.42, "lowpass", vary(3600), 160);
+        tone(to, 0, 1.3, 0.25, "triangle", vary(130), 32);
+        hiss(to, 0.42, 0.25, 0.05, "bandpass", 1900);
+        hiss(to, 0.55, 0.3, 0.05, "bandpass", 1300);
+      },
+      rifle(to) {
+        hiss(to, 0, 1.0, 0.11, "lowpass", vary(7000), 900);
+        tone(to, 0, 0.8, 0.07, "square", vary(170), 60);
+      },
+      swing: (to) => hiss(to, 0, 0.45, 0.2, "bandpass", vary(700), 2300, 2),
+      impact: (to) => hiss(to, 0.02, 0.5, 0.07, "bandpass", vary(2600), 900, 1.5),
+      whizz: (to) => hiss(to, 0, 0.7, 0.16, "bandpass", 5200, 1500, 6),
+      click: (to) => hiss(to, 0, 0.5, 0.025, "bandpass", 3200, 3200, 3),
+      reload(to) {
+        hiss(to, 0.1, 0.4, 0.04, "bandpass", 1500, 1500, 3);
+        hiss(to, 0.7, 0.45, 0.05, "bandpass", 1100, 1100, 3);
+        hiss(to, 1.05, 0.5, 0.04, "bandpass", 2400, 2400, 3);
+      },
+      hurt: (to) => voice(to, 0, 0.9, 0.3, vary(190), 115, [650, 1150]),
+      yelp: (to) => voice(to, 0, 0.9, 0.2, vary(280), 180, [750, 1400]),
+      fall(to) {
+        voice(to, 0, 0.8, 0.6, vary(170), 70, [550, 950]);
+        tone(to, 0.55, 1.0, 0.16, "sine", 90, 40);
+        hiss(to, 0.55, 0.4, 0.14, "lowpass", 700, 200);
+      },
+      chuckle(to) {
+        for (let i = 0; i < 3; i++) {
+          voice(to, 0.25 + i * 0.13, 0.45, 0.09, vary(165 - i * 12), 120, [600, 1000]);
+        }
+      },
+      pickup(to) {
+        tone(to, 0, 0.25, 0.09, "square", 520);
+        tone(to, 0.08, 0.25, 0.14, "square", 780);
+      },
+      bump(to) {
+        tone(to, 0, 1.0, 0.12, "sine", vary(120), 45);
+        voice(to, 0.05, 0.4, 0.12, 150, 110, [450, 800]);
+      },
+      "step-concrete": (to) => hiss(to, 0, 0.4, 0.06, "lowpass", vary(1100), 300),
+      "step-grass"(to) {
+        hiss(to, 0, 0.22, 0.13, "highpass", vary(2800), 4200);
+      },
+      "step-metal"(to) {
+        hiss(to, 0, 0.3, 0.04, "bandpass", vary(1800));
+        tone(to, 0, 0.16, 0.3, "triangle", vary(620));
+        tone(to, 0, 0.1, 0.24, "sine", vary(1430));
+      },
+      "step-water": (to) => hiss(to, 0, 0.6, 0.24, "bandpass", vary(450), 1600, 1.2),
+    };
+
+    return {
+      unlock,
+      play(name, left, ahead, volume) {
+        if (context?.state !== "running") return;
+        const gain = new GainNode(context, { gain: volume });
+        // The default listener looks along -z with +x to the right.
+        const panner = new PannerNode(context, {
+          panningModel: "HRTF",
+          distanceModel: "inverse",
+          refDistance: 2.5,
+          rolloffFactor: 1.1,
+          positionX: -left,
+          positionZ: -ahead,
+        });
+        // Something exactly at the ears has no direction to pan to.
+        gain.connect(Math.hypot(left, ahead) < 0.2 ? output : panner);
+        panner.connect(output);
+        effects[name](gain);
+      },
+      heartbeat(health) {
+        if (context?.state !== "running" || health >= 35 || context.currentTime < nextBeat) return;
+        nextBeat = context.currentTime + 0.55 + health * 0.012;
+        tone(output, 0, 0.7, 0.1, "sine", 62, 42);
+        tone(output, 0.17, 0.5, 0.1, "sine", 55, 40);
+      },
+    };
+  })();
+
+  return {
+    takeControls,
+    takeJoin: net.takeJoin,
+    look: () => Number(debug("look") ?? look) >>> 0,
+    send: net.send,
+    receive: net.receive,
+    refused: showMenu,
+    hud,
+    feed,
+    announce,
+    sound: sound.play,
+    pose: () => debug("pose") ?? undefined,
+    ready() {
+      Host = game.Host;
+      prepareMenu();
+      document.body.dataset.ready = "true";
+    },
+    failed(error) {
+      console.error(error);
+      $("join").textContent = "Cannot start";
+      $("problem").textContent = `The game could not start: ${error}`;
+    },
+    passOn,
+    prepareMenu,
+  };
+})();
+
+// --- Start --------------------------------------------------------------
+
+{
+  const text = location.hash.slice(1);
+  let reply = false;
+  try {
+    if (text) ({ reply } = decode(text));
+    if (text && !reply) invited = text;
+  } catch (error) {
+    document.getElementById("problem").textContent = error.message;
+  }
+  if (reply) {
+    window.shell.passOn(text);
+  } else {
+    window.shell.prepareMenu();
+    game = await import("./client.js");
+    game.default().catch((error) => {
+      // Winit leaves main() by throwing; that one is not a failure.
+      if (!String(error).includes("Using exceptions for control flow")) window.shell.failed(error);
+    });
+  }
+}
+// Opening another link in this tab only changes the part after #.
+window.addEventListener("hashchange", () => location.reload());
+
