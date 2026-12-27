@@ -1,0 +1,32 @@
+[package]
+name = "client"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+sim.workspace = true
+face.workspace = true
+wasm-bindgen = "0.2"
+js-sys = "0.3"
+
+# HUD, sound, input and networking live in web/shell.js, so only the renderer
+# is needed here.
+[dependencies.bevy]
+version = "0.20"
+default-features = false
+features = [
+  "std",
+  "async_executor",
+  "bevy_asset",
+  "bevy_color",
+  "bevy_core_pipeline",
+  "bevy_light",
+  "bevy_log",
+  "bevy_mesh",
+  "bevy_pbr",
+  "bevy_render",
+  "bevy_window",
+  "bevy_winit",
+  "webgl2",
+]

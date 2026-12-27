@@ -1,0 +1,454 @@
+//! Keeps the client's copy of the match and turns it into feelings, sounds
+//! and HUD updates.
+
+use crate::shell::{self, object};
+use bevy::prelude::*;
+use face::{Mood, Situation, Stimulus, Threat};
+use sim::{
+    ClientMsg, Event, Input, Map, PlayerId, PlayerView, ServerMsg, Snapshot, Weapon, bearing,
+    map::{Floor, PickupKind},
+    protocol,
+};
+use wasm_bindgen::JsValue;
+
+const SEND_INTERVAL: f32 = 1.0 / 60.0;
+const HUD_INTERVAL: f32 = 0.05;
+/// Metres walked per footstep.
+const STRIDE: f32 = 1.5;
+const EARSHOT: f32 = 32.0;
+
+#[derive(Resource)]
+pub struct Game {
+    pub me: PlayerId,
+    pub map: Map,
+    /// Goes up whenever `map` is replaced.
+    pub map_version: u32,
+    pub snapshot: Option<Snapshot>,
+    /// The player's heading. Unlike everything else it is decided here, so
+    /// that turning the mouse turns the view without a round trip.
+    pub yaw: f32,
+    /// Smoothed position of the avatar.
+    pub pos: Vec2,
+    pub speed: f32,
+    pub mood: Mood,
+    /// Brightness of the avatar's own muzzle flash, fading from 1.
+    pub flash: f32,
+    /// Someone else's shot nearby: where, and how bright it still is.
+    pub far_flash: (Vec2, f32),
+    /// Presses not sent yet.
+    pending: Input,
+    since_send: f32,
+    since_hud: f32,
+    /// Distance each player has walked since their last footstep.
+    strides: Vec<(PlayerId, Vec2, f32)>,
+}
+
+impl Default for Game {
+    fn default() -> Self {
+        let map = Map::load(0);
+        Self {
+            me: 0,
+            pos: map.spawns[0],
+            yaw: sim::yaw_towards(map.spawns[0] - map.size.as_vec2()),
+            map,
+            map_version: 1,
+            snapshot: None,
+            speed: 0.0,
+            mood: Mood::default(),
+            flash: 0.0,
+            far_flash: (Vec2::ZERO, 0.0),
+            pending: Input::default(),
+            since_send: 0.0,
+            since_hud: 0.0,
+            strides: Vec::new(),
+        }
+    }
+}
+
+impl Game {
+    pub fn own_view(&self) -> Option<&PlayerView> {
+        self.snapshot
+            .as_ref()?
+            .players
+            .iter()
+            .find(|p| p.id == self.me)
+    }
+
+    pub fn opponents(&self) -> impl Iterator<Item = &PlayerView> {
+        let players = self.snapshot.as_ref().map_or(&[][..], |s| &s.players);
+        players.iter().filter(|p| p.id != self.me)
+    }
+
+    fn bearing(&self, at: Vec2) -> f32 {
+        if at.distance(self.pos) < 0.05 {
+            0.0
+        } else {
+            bearing(self.pos, self.yaw, at)
+        }
+    }
+
+    /// The enemy the avatar's eyes are on.
+    fn threat(&self) -> Option<Threat> {
+        let seen = |p: &&PlayerView| {
+            p.alive()
+                && self.bearing(p.pos).abs() < face::PERIPHERY
+                && self.map.can_see(self.pos, p.pos)
+        };
+        // Prefer whoever is closest to the line of fire: that is who the
+        // player is trying to aim at. Distance decides between equals.
+        let urgency = |p: &PlayerView| self.bearing(p.pos).abs() + p.pos.distance(self.pos) * 0.04;
+        self.opponents()
+            .filter(seen)
+            .min_by(|a, b| urgency(a).total_cmp(&urgency(b)))
+            .map(|p| Threat {
+                bearing: self.bearing(p.pos),
+                distance: p.pos.distance(self.pos),
+                on_target: sim::world::on_target(&self.map, self.pos, self.yaw, p.pos),
+            })
+    }
+
+    pub fn situation(&self) -> Situation {
+        let Some((own, snapshot)) = self.own_view().zip(self.snapshot.as_ref()) else {
+            // Behind the menu, the avatar just waits.
+            return Situation {
+                alive: true,
+                health: 1.0,
+                breath: 1.0,
+                ..default()
+            };
+        };
+        Situation {
+            alive: own.alive(),
+            health: own.health / sim::MAX_HEALTH,
+            breath: snapshot.own.sprint,
+            speed: self.speed / 3.6,
+            reloading: snapshot.own.reloading.is_some(),
+            threat: self.threat(),
+        }
+    }
+
+    fn sound_at(&self, name: &str, at: Vec2, volume: f32) {
+        let offset = at - self.pos;
+        if offset.length() < EARSHOT {
+            let left = -offset.dot(sim::right(self.yaw));
+            shell::sound(name, left, offset.dot(sim::forward(self.yaw)), volume);
+        }
+    }
+
+    fn name_of(&self, id: PlayerId) -> &str {
+        let players = self.snapshot.as_ref().map_or(&[][..], |s| &s.players);
+        players
+            .iter()
+            .find(|p| p.id == id)
+            .map_or("someone", |p| &p.name)
+    }
+
+    fn position_of(&self, id: PlayerId) -> Option<Vec2> {
+        self.snapshot
+            .as_ref()?
+            .players
+            .iter()
+            .find(|p| p.id == id)
+            .map(|p| p.pos)
+    }
+
+    fn handle(&mut self, event: &Event) {
+        let me = self.me;
+        match *event {
+            Event::Shot {
+                by,
+                weapon,
+                from,
+                ref ends,
+            } => {
+                let name = match weapon {
+                    Weapon::Knife => "swing",
+                    Weapon::Pistol => "pistol",
+                    Weapon::Shotgun => "shotgun",
+                    Weapon::Rifle => "rifle",
+                };
+                self.sound_at(name, from, 1.0);
+                let gun = weapon != Weapon::Knife;
+                if by == me {
+                    let kick = match weapon {
+                        Weapon::Knife => 0.15,
+                        Weapon::Pistol => 0.4,
+                        Weapon::Shotgun => 1.0,
+                        Weapon::Rifle => 0.25,
+                    };
+                    self.mood.react(Stimulus::Fired(kick));
+                    if gun {
+                        self.flash = 0.6 + kick * 0.4;
+                    }
+                    if let Some(end) = ends.first().filter(|_| gun) {
+                        self.sound_at("impact", *end, 0.5);
+                    }
+                } else if gun {
+                    let distance = from.distance(self.pos);
+                    self.far_flash = (from, 1.0);
+                    let loudness = (1.0 - distance / EARSHOT).clamp(0.0, 1.0);
+                    // A bullet that passes close by is as startling as a bang.
+                    let near = ends
+                        .iter()
+                        .any(|end| segment_distance(self.pos, from, *end) < 1.2);
+                    if near {
+                        shell::sound("whizz", 0.0, 0.3, 0.8);
+                    }
+                    if loudness > 0.25 || near {
+                        self.mood.react(Stimulus::Noise {
+                            bearing: self.bearing(from),
+                            loudness: if near { 1.0 } else { loudness * 0.6 },
+                        });
+                    }
+                }
+            }
+            Event::DryFire { by } => {
+                self.sound_from(by, "click");
+                if by == me {
+                    self.mood.react(Stimulus::DryFire);
+                }
+            }
+            Event::Reload { by } => self.sound_from(by, "reload"),
+            Event::Hurt {
+                victim,
+                by,
+                damage,
+                from,
+            } => {
+                if victim == me {
+                    shell::sound("hurt", 0.0, 0.0, 1.0);
+                    self.mood.react(Stimulus::Hurt {
+                        bearing: self.bearing(from),
+                        damage: damage / sim::MAX_HEALTH,
+                    });
+                } else {
+                    self.sound_from(victim, "yelp");
+                    if by == me {
+                        self.mood.react(Stimulus::Hit);
+                    }
+                }
+            }
+            Event::Killed { victim, by, weapon } => {
+                shell::feed(
+                    self.name_of(by),
+                    weapon.spec().name,
+                    self.name_of(victim),
+                    victim == me || by == me,
+                );
+                self.sound_from(victim, "fall");
+                if victim == me {
+                    self.mood.react(Stimulus::Died);
+                    shell::announce(&format!("{} got you", self.name_of(by)));
+                } else if by == me {
+                    self.mood.react(Stimulus::Kill);
+                    shell::sound("chuckle", 0.0, 0.0, 1.0);
+                }
+            }
+            Event::Pickup { by, index } => {
+                self.sound_from(by, "pickup");
+                if by == me {
+                    self.mood.react(Stimulus::Pickup);
+                    let kind = self.map.pickups.get(index).map(|p| p.kind);
+                    shell::announce(match kind {
+                        Some(PickupKind::Health) => "Health",
+                        Some(PickupKind::Ammo) => "Ammunition",
+                        Some(PickupKind::Gun(gun)) => gun.spec().name,
+                        None => "",
+                    });
+                }
+            }
+            Event::Bump { by } => {
+                self.sound_from(by, "bump");
+                if by == me {
+                    self.mood.react(Stimulus::Bump);
+                }
+            }
+            Event::Spawned { who, yaw } => {
+                if who == me {
+                    self.yaw = yaw;
+                    self.mood.react(Stimulus::Spawned);
+                    if let Some(pos) = self.position_of(me) {
+                        self.pos = pos;
+                    }
+                }
+            }
+        }
+    }
+
+    fn sound_from(&self, id: PlayerId, name: &str) {
+        if let Some(at) = self.position_of(id) {
+            self.sound_at(name, at, 1.0);
+        }
+    }
+
+    fn footsteps(&mut self) {
+        let Some(snapshot) = &self.snapshot else {
+            return;
+        };
+        let old = std::mem::take(&mut self.strides);
+        let mut steps = Vec::new();
+        for p in snapshot.players.iter().filter(|p| p.alive()) {
+            let before = old.iter().find(|(id, ..)| *id == p.id);
+            let (last, walked) = before.map_or((p.pos, 0.0), |(_, at, walked)| (*at, *walked));
+            let moved = p.pos.distance(last);
+            // Anything further than this is a respawn, not a step.
+            let mut walked = if moved > 2.0 { 0.0 } else { walked + moved };
+            if walked > STRIDE {
+                walked -= STRIDE;
+                steps.push((p.id, p.pos));
+            }
+            self.strides.push((p.id, p.pos, walked));
+        }
+        for (id, at) in steps {
+            let name = match self.map.floor_at(at) {
+                Floor::Concrete => "step-concrete",
+                Floor::Grass => "step-grass",
+                Floor::Metal => "step-metal",
+                Floor::Water => "step-water",
+            };
+            self.sound_at(name, at, if id == self.me { 0.45 } else { 1.0 });
+        }
+    }
+}
+
+fn segment_distance(p: Vec2, a: Vec2, b: Vec2) -> f32 {
+    let line = b - a;
+    let t = ((p - a).dot(line) / line.length_squared().max(1e-6)).clamp(0.0, 1.0);
+    p.distance(a + line * t)
+}
+
+/// Handles everything the host has sent since the last frame.
+pub fn receive(mut game: ResMut<Game>, time: Res<Time>) {
+    if let Some(name) = shell::take_join() {
+        // Forget the previous connection's match, if there was one.
+        game.snapshot = None;
+        game.strides.clear();
+        let join = ClientMsg::Join {
+            version: protocol::VERSION,
+            name,
+            look: shell::look(),
+        };
+        shell::send(&protocol::encode(&join));
+    }
+    while let Some(bytes) = shell::receive() {
+        match protocol::decode::<ServerMsg>(&bytes) {
+            Ok(ServerMsg::Welcome { you }) => game.me = you,
+            Ok(ServerMsg::Refused(reason)) => shell::refused(&reason),
+            Ok(ServerMsg::MatchStarted { map }) => {
+                game.map = Map::load(map);
+                game.map_version += 1;
+                game.strides.clear();
+                shell::announce(game.map.name);
+            }
+            Ok(ServerMsg::Snapshot(mut snapshot)) => {
+                let events = std::mem::take(&mut snapshot.events);
+                game.snapshot = Some(snapshot);
+                for event in &events {
+                    game.handle(event);
+                }
+                game.footsteps();
+            }
+            Err(error) => warn!("unreadable message from the host: {error}"),
+        }
+    }
+
+    let dt = time.delta_secs();
+    game.flash *= (-dt / 0.05).exp();
+    game.far_flash.1 *= (-dt / 0.06).exp();
+    if let Some(target) = game.own_view().map(|p| p.pos) {
+        let before = game.pos;
+        // Snapshots arrive at half the frame rate or less; glide between them.
+        game.pos = before.lerp(target, 1.0 - (-dt / 0.05).exp());
+        if dt > 0.0 {
+            let speed = game.pos.distance(before) / dt;
+            game.speed += (speed.min(8.0) - game.speed) * (1.0 - (-dt / 0.1).exp());
+        }
+    }
+}
+
+/// Reads the controls and passes them on to the host.
+pub fn send(mut game: ResMut<Game>, time: Res<Time>) {
+    let controls = shell::take_controls();
+    game.since_send += time.delta_secs();
+    let alive = game.own_view().is_some_and(|p| p.alive());
+    if alive {
+        game.yaw = sim::wrap_angle(game.yaw + controls.turn());
+    }
+    let selected = usize::try_from(controls.select()).ok();
+    let selected = selected.and_then(|i| Weapon::ALL.get(i).copied());
+    let pending = &game.pending;
+    let input = Input {
+        walk: Vec2::new(controls.x(), controls.y()),
+        yaw: game.yaw,
+        sprint: controls.sprint(),
+        // Keep short presses until they have been sent.
+        fire: controls.fire() || pending.fire,
+        reload: controls.reload() || pending.reload,
+        select: selected.or(pending.select),
+    };
+    if game.snapshot.is_none() || game.since_send < SEND_INTERVAL {
+        game.pending = input;
+        return;
+    }
+    game.since_send = 0.0;
+    game.pending = Input::default();
+    shell::send(&protocol::encode(&ClientMsg::Input(input)));
+}
+
+/// Updates the heads-up display.
+pub fn report(mut game: ResMut<Game>, time: Res<Time>, mut frames: Local<u32>) {
+    *frames += 1;
+    if *frames == 3 {
+        shell::ready();
+    }
+    game.since_hud += time.delta_secs();
+    if game.since_hud < HUD_INTERVAL {
+        return;
+    }
+    game.since_hud = 0.0;
+    let Some((snapshot, own)) = game.snapshot.as_ref().zip(game.own_view()) else {
+        return;
+    };
+    let spec = own.weapon.spec();
+    let slot = snapshot.own.slots[own.weapon.index()];
+    let weapons: js_sys::Array = Weapon::ALL
+        .into_iter()
+        .map(|weapon| {
+            object([
+                ("name", weapon.spec().name.into()),
+                ("owned", snapshot.own.slots[weapon.index()].owned.into()),
+                ("held", (weapon == own.weapon).into()),
+            ])
+        })
+        .collect();
+    let mut ranking: Vec<&PlayerView> = snapshot.players.iter().collect();
+    ranking.sort_by_key(|p| (std::cmp::Reverse(p.kills), p.deaths, p.id));
+    let players: js_sys::Array = ranking
+        .into_iter()
+        .map(|p| {
+            object([
+                ("name", p.name.as_str().into()),
+                ("kills", p.kills.into()),
+                ("deaths", p.deaths.into()),
+                ("bot", p.bot.into()),
+                ("me", (p.id == game.me).into()),
+            ])
+        })
+        .collect();
+    let option = |value: Option<f32>| value.map_or(JsValue::NULL, JsValue::from);
+    shell::hud(&object([
+        ("health", own.health.into()),
+        ("sprint", snapshot.own.sprint.into()),
+        ("weapon", spec.name.into()),
+        ("magazine", spec.magazine.into()),
+        ("loaded", slot.loaded.into()),
+        ("reserve", slot.reserve.into()),
+        ("reloading", option(snapshot.own.reloading)),
+        ("respawn", option(snapshot.own.respawn)),
+        ("timeLeft", snapshot.time_left.into()),
+        ("intermission", snapshot.intermission.into()),
+        ("map", game.map.name.into()),
+        ("weapons", weapons.into()),
+        ("players", players.into()),
+    ]));
+}

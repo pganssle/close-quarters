@@ -1,0 +1,42 @@
+//! Lets the page run a match, for itself and for the players connected to it.
+
+use wasm_bindgen::prelude::*;
+
+#[wasm_bindgen]
+pub struct Host(sim::Host);
+
+#[wasm_bindgen]
+impl Host {
+    /// `players` is how many the match is filled up to with bots.
+    #[wasm_bindgen(constructor)]
+    pub fn new(map: usize, players: usize, minutes: f32, seed: u32) -> Self {
+        Self(sim::Host::new(sim::world::Config {
+            fill_to: players,
+            match_seconds: minutes * 60.0,
+            first_map: map,
+            seed: seed.into(),
+        }))
+    }
+
+    pub fn receive(&mut self, connection: u32, bytes: &[u8]) {
+        self.0.receive(connection, bytes);
+    }
+
+    pub fn disconnect(&mut self, connection: u32) {
+        self.0.disconnect(connection);
+    }
+
+    /// Lets time pass. Returns messages as `[connection, bytes]` pairs. They
+    /// are not delivered from here, because a delivery may call back into the
+    /// host while it is still borrowed.
+    pub fn advance(&mut self, seconds: f32) -> js_sys::Array {
+        self.0
+            .advance(seconds)
+            .into_iter()
+            .map(|(connection, bytes)| {
+                let bytes = js_sys::Uint8Array::from(bytes.as_slice());
+                js_sys::Array::of2(&connection.into(), &bytes)
+            })
+            .collect()
+    }
+}

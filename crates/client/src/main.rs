@@ -1,0 +1,45 @@
+//! The browser client: draws the avatar's face and whatever is behind it.
+//!
+//! The page around the canvas (HUD, menu, sound, input, connections) lives in
+//! `web/shell.js`; see [`shell`] for the boundary.
+
+mod avatar;
+mod game;
+mod host;
+mod others;
+mod scenery;
+mod shell;
+
+use bevy::{prelude::*, window::WindowResolution};
+
+fn main() {
+    App::new()
+        .add_plugins(DefaultPlugins.set(WindowPlugin {
+            primary_window: Some(Window {
+                canvas: Some("#game".to_owned()),
+                fit_canvas_to_parent: true,
+                // The page handles its own keys and mouse.
+                prevent_default_event_handling: false,
+                resolution: WindowResolution::new(1280, 720),
+                ..default()
+            }),
+            ..default()
+        }))
+        .insert_resource(ClearColor(Color::BLACK))
+        .init_resource::<game::Game>()
+        .add_systems(Startup, (avatar::setup, others::setup, scenery::setup))
+        .add_systems(
+            Update,
+            (
+                game::receive,
+                game::send,
+                scenery::rebuild,
+                scenery::show_pickups,
+                others::update,
+                avatar::update,
+                game::report,
+            )
+                .chain(),
+        )
+        .run();
+}

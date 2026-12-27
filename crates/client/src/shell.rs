@@ -1,0 +1,72 @@
+//! Bindings to `web/shell.js`, which owns everything that is easier with the
+//! DOM than with a renderer.
+
+use wasm_bindgen::prelude::*;
+
+#[wasm_bindgen]
+extern "C" {
+    /// What the player is pressing. The object is reused between calls.
+    pub type Controls;
+
+    #[wasm_bindgen(method, getter)]
+    pub fn x(this: &Controls) -> f32;
+    #[wasm_bindgen(method, getter)]
+    pub fn y(this: &Controls) -> f32;
+    /// Radians to turn since the last call, left positive.
+    #[wasm_bindgen(method, getter)]
+    pub fn turn(this: &Controls) -> f32;
+    #[wasm_bindgen(method, getter)]
+    pub fn sprint(this: &Controls) -> bool;
+    #[wasm_bindgen(method, getter)]
+    pub fn fire(this: &Controls) -> bool;
+    #[wasm_bindgen(method, getter)]
+    pub fn reload(this: &Controls) -> bool;
+    /// Weapon index, or -1.
+    #[wasm_bindgen(method, getter)]
+    pub fn select(this: &Controls) -> i32;
+
+    #[wasm_bindgen(js_namespace = shell, js_name = takeControls)]
+    pub fn take_controls() -> Controls;
+
+    /// The name to join with, once per new connection.
+    #[wasm_bindgen(js_namespace = shell, js_name = takeJoin)]
+    pub fn take_join() -> Option<String>;
+    #[wasm_bindgen(js_namespace = shell)]
+    pub fn look() -> u32;
+    #[wasm_bindgen(js_namespace = shell)]
+    pub fn send(bytes: &[u8]);
+    /// The oldest unread message from the host.
+    #[wasm_bindgen(js_namespace = shell)]
+    pub fn receive() -> Option<Vec<u8>>;
+    #[wasm_bindgen(js_namespace = shell)]
+    pub fn refused(reason: &str);
+
+    #[wasm_bindgen(js_namespace = shell)]
+    pub fn hud(state: &JsValue);
+    #[wasm_bindgen(js_namespace = shell)]
+    pub fn feed(killer: &str, weapon: &str, victim: &str, mine: bool);
+    #[wasm_bindgen(js_namespace = shell)]
+    pub fn announce(text: &str);
+
+    /// Plays a sound. `left` and `ahead` are metres from the avatar's ears.
+    #[wasm_bindgen(js_namespace = shell)]
+    pub fn sound(name: &str, left: f32, ahead: f32, volume: f32);
+
+    /// Name of an expression to hold, for looking at the face while working
+    /// on it. Set with `?pose=` in the address.
+    #[wasm_bindgen(js_namespace = shell)]
+    pub fn pose() -> Option<String>;
+    /// Tells the page that the first frame has been drawn.
+    #[wasm_bindgen(js_namespace = shell)]
+    pub fn ready();
+}
+
+/// Builds a plain JavaScript object.
+pub fn object<const N: usize>(fields: [(&str, JsValue); N]) -> JsValue {
+    let object = js_sys::Object::new();
+    for (key, value) in fields {
+        js_sys::Reflect::set(&object, &key.into(), &value)
+            .expect("setting a field on a fresh object cannot fail");
+    }
+    object.into()
+}
