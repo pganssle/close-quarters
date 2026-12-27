@@ -68,6 +68,7 @@ window.shell = (() => {
 
   function prepareMenu() {
     $("settings").hidden = invited !== null;
+    $("paste-invite").hidden = invited !== null;
     $("reply-link").hidden = true;
     $("join").disabled = Host === null || invited !== null;
     $("join").textContent = Host === null ? "Loading…" : "Start a game";
@@ -82,7 +83,7 @@ window.shell = (() => {
       $("reply-link").value = linkTo(reply);
       $("reply-link").hidden = false;
       $("join").disabled = false;
-      $("join").textContent = "Copy your reply link";
+      $("join").textContent = fromDisk ? "Copy your reply code" : "Copy your reply link";
     }, (error) => showMenu(error.message));
   }
 
@@ -90,7 +91,14 @@ window.shell = (() => {
   // The part after # never leaves the browser, so whatever serves this page
   // does not learn who plays with whom.
 
-  const linkTo = (text) => location.origin + location.pathname + "#" + text;
+  // A page opened from disk has no address that works on another computer, so
+  // there the players pass on just the text, and paste it.
+  const fromDisk = location.protocol === "file:";
+  const linkTo = (text) => (fromDisk ? "" : location.origin + location.pathname + "#") + text;
+  if (fromDisk) {
+    for (const element of document.querySelectorAll(".link-word")) element.textContent = "code";
+    $("reply-how").textContent = "Paste the code they send back";
+  }
   const textOf = (link) => link.trim().split("#").at(-1);
 
   function copy(field) {
@@ -99,6 +107,19 @@ window.shell = (() => {
     if (navigator.clipboard) navigator.clipboard.writeText(field.value).catch(() => {});
     else document.execCommand("copy");
   }
+  $("use-invite").addEventListener("click", () => {
+    const text = textOf($("invite-code").value);
+    try {
+      if (decode(text).reply) throw new Error("That is a reply. Paste it into the game it is for.");
+    } catch (error) {
+      $("problem").textContent = error.message;
+      return;
+    }
+    invited = text;
+    $("invite-code").value = "";
+    $("problem").textContent = "";
+    prepareMenu();
+  });
   $("copy-invite").addEventListener("click", () => {
     copy($("invite-link"));
     $("invite-status").textContent = "Copied.";
@@ -319,7 +340,7 @@ window.shell = (() => {
       say("Connecting…");
       try {
         await hosting.accept(reply);
-        say("They are in. The link above is now for the next player.");
+        say("They are in. The invite above is now for the next player.");
       } catch (error) {
         say(error.message);
         throw error;
@@ -594,7 +615,28 @@ window.shell = (() => {
 
 // --- Start --------------------------------------------------------------
 
-{
+function loadScript(source) {
+  return new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = source;
+    script.onload = resolve;
+    script.onerror = () => reject(new Error(`${source} is missing`));
+    document.head.append(script);
+  });
+}
+
+/** Loads the game. build.sh explains why it does not come as a .wasm file. */
+async function loadGame() {
+  await Promise.all([loadScript("client.js"), loadScript("client.wasm.js")]);
+  const packed = Uint8Array.from(atob(window.clientWasm), (c) => c.charCodeAt(0));
+  delete window.clientWasm;
+  const unpacked = new Blob([packed]).stream().pipeThrough(new DecompressionStream("gzip"));
+  const module_or_path = await new Response(unpacked).arrayBuffer();
+  game = wasm_bindgen; // Defined by client.js.
+  await game({ module_or_path });
+}
+
+(function start() {
   const text = location.hash.slice(1);
   let reply = false;
   try {
@@ -603,17 +645,12 @@ window.shell = (() => {
   } catch (error) {
     document.getElementById("problem").textContent = error.message;
   }
-  if (reply) {
-    window.shell.passOn(text);
-  } else {
-    window.shell.prepareMenu();
-    game = await import("./client.js");
-    game.default().catch((error) => {
-      // Winit leaves main() by throwing; that one is not a failure.
-      if (!String(error).includes("Using exceptions for control flow")) window.shell.failed(error);
-    });
-  }
-}
+  if (reply) return window.shell.passOn(text);
+  window.shell.prepareMenu();
+  loadGame().catch((error) => {
+    // Winit leaves main() by throwing; that one is not a failure.
+    if (!String(error).includes("Using exceptions for control flow")) window.shell.failed(error);
+  });
+})();
 // Opening another link in this tab only changes the part after #.
 window.addEventListener("hashchange", () => location.reload());
-

@@ -38,12 +38,12 @@
 
 <form id="invite" class="panel" hidden>
   <h2>Invite a player</h2>
-  <label for="invite-link">1. Send them this link</label>
+  <label for="invite-link">1. Send them this <span class="link-word">link</span></label>
   <div class="copy"><input id="invite-link" readonly><button type="button" id="copy-invite">Copy</button></div>
-  <label for="reply">2. Open the link they send back, or paste it here</label>
+  <label for="reply">2. <span id="reply-how">Open the link they send back, or paste it here</span></label>
   <div class="copy"><input id="reply" autocomplete="off" spellcheck="false" required><button type="submit">Let in</button></div>
   <p id="invite-status" role="status"></p>
-  <p class="note">Each link is for one player. Keep this tab open: the match runs in it.</p>
+  <p class="note">Each invite is for one player. Keep this tab open: the match runs in it.</p>
 </form>
 
 <section id="returned" class="panel" hidden>
@@ -64,6 +64,10 @@
   </fieldset>
   <button type="submit" id="join" disabled>Loading…</button>
   <input id="reply-link" aria-label="Your reply link" readonly hidden>
+  <div id="paste-invite">
+    <label for="invite-code">Or join with an invite</label>
+    <div class="copy"><input id="invite-code" autocomplete="off" spellcheck="false" placeholder="Paste it here"><button type="button" id="use-invite">Join</button></div>
+  </div>
   <p id="problem" role="alert"></p>
   <details>
     <summary>Controls</summary>
@@ -89,6 +93,6 @@
     of floor sounds different.</p>
   </details>
 </form>
-<script type="module" src="shell.js"></script>
+<script src="page.js"></script>
 </body>
 </html>

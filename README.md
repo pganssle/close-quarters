@@ -10,10 +10,11 @@ Everything runs in the browser. There is no game server.
 
     ./build.sh            # optimised build into dist/
     ./build.sh --dev      # much quicker to link, much larger
-    python3 -m http.server -d dist 8000
 
-`dist/` is static files, so any web host will do. The page cannot be opened
-from disk, because browsers do not load WebAssembly from `file://`.
+Then open `dist/index.html`, or put `dist/` on any static web host.
+
+A page opened from disk has no address that works on another computer, so
+there the invites and replies are codes to paste rather than links to open.
 
 ## Playing together
 

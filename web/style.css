@@ -82,6 +82,7 @@ canvas { display: block; outline: none; }
 #settings label { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
 #settings select { background: #2b2722; color: var(--ink); padding: 6px 8px; font-size: 1rem; }
 #reply-link { margin-top: 12px; }
+#paste-invite { margin-top: 20px; }
 
 .panel { position: fixed; top: 50%; left: 28px; translate: 0 -50%; width: min(400px, calc(100vw - 56px));
   background: var(--panel); padding: 18px 24px; }

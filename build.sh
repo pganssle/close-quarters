@@ -17,13 +17,27 @@ cargo build -p client --target wasm32-unknown-unknown --profile "$profile"
 
 rm -rf target/dist
 mkdir -p target/dist
-.tools/bin/wasm-bindgen --target web --no-typescript --out-dir target/dist \
+.tools/bin/wasm-bindgen --target no-modules --no-typescript --out-dir target/dist \
     "target/wasm32-unknown-unknown/$profile/client.wasm"
-cp web/* target/dist/
-if [[ $profile == wasm-release ]]; then
-    gzip --best --keep target/dist/client_bg.wasm
-fi
+cp web/index.html web/style.css web/icon.svg target/dist/
+
+# Browsers refuse to load modules or fetch files for a page opened from disk.
+# They do run plain scripts, so everything is turned into those: our modules
+# are joined into one, and the WebAssembly becomes compressed text.
+{
+    echo '"use strict"; (() => {'
+    sed -E '/^import .* from "\.\/.*";$/d; s/^export //' web/link.js web/peers.js web/shell.js
+    echo '})();'
+} > target/dist/page.js
+level=9
+[[ $profile == wasm-dev ]] && level=1
+{
+    printf 'window.clientWasm = "'
+    gzip -"$level" --stdout target/dist/client_bg.wasm | base64 --wrap=0
+    echo '";'
+} > target/dist/client.wasm.js
+rm target/dist/client_bg.wasm
 
 rm -rf dist
 mv target/dist dist
-du -h dist/client_bg.wasm* | sed 's/^/built /'
+du -h dist/client.wasm.js | sed 's/^/built /'
