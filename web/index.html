@@ -74,11 +74,12 @@
 </dialog>
 
 <form id="menu">
+<div id="menu-main">
   <h1>Second Person Shooter</h1>
   <p id="intro">You are in a firefight. This is your face.</p>
   <label for="name">Name</label>
   <input id="name" maxlength="16" autocomplete="off" spellcheck="false" required>
-  <button type="button" id="reroll">Different face</button>
+  <button type="button" id="design" disabled>Change avatar</button>
   <fieldset id="match-options">
     <label>Map <select id="map-choice"><option value="0">Warehouse<option value="1">Garden<option value="2">Rooftops</select></label>
     <label>Fill with bots up to <select id="players"><option value="0">No bots<option>2<option>3<option>4<option selected>5<option>6<option>8<option>12</select></label>
@@ -92,6 +93,15 @@
   </div>
   <p id="problem" role="alert"></p>
   <button type="button" class="open-settings">Settings</button>
+</div>
+<div id="designer" hidden>
+  <h2>Your avatar</h2>
+  <div id="choices"></div>
+  <div class="done">
+    <button type="button" id="reroll">Surprise me</button>
+    <button type="button" id="design-done">Done</button>
+  </div>
+</div>
 </form>
 <script src="page.js"></script>
 </body>

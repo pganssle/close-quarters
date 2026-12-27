@@ -46,10 +46,87 @@ window.shell = (() => {
   for (const button of document.querySelectorAll(".open-settings")) {
     button.addEventListener("click", () => $("settings").showModal());
   }
-  $("reroll").addEventListener("click", () => {
-    look = game.randomLook(randomSeed());
-    keepLook();
-  });
+
+  // The game says what there is to choose from, one choice per byte.
+  const designer = (() => {
+    /** Per choice, a function that shows the option that is currently chosen. */
+    let rows = [];
+    const refresh = () => rows.forEach((show, i) => show(look[i]));
+    function choose(i, option) {
+      look = look.slice();
+      look[i] = option;
+      keepLook();
+      refresh();
+    }
+    function swatches(row, i, { name, options }) {
+      const buttons = options.map((color, option) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.style.background = color;
+        button.setAttribute("aria-label", `${name} ${option + 1}`);
+        button.addEventListener("click", () => choose(i, option));
+        return button;
+      });
+      const list = document.createElement("div");
+      list.className = "swatches";
+      list.append(...buttons);
+      row.append(list);
+      return (chosen) => buttons.forEach((b, at) => b.setAttribute("aria-pressed", at === chosen));
+    }
+    function stepper(row, i, { name, options }) {
+      const value = document.createElement("output");
+      const step = (by, label, sign) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = sign;
+        button.setAttribute("aria-label", `${label} ${name.toLowerCase()}`);
+        button.addEventListener("click", () =>
+          choose(i, (look[i] + by + options.length) % options.length));
+        return button;
+      };
+      const box = document.createElement("div");
+      box.className = "stepper";
+      box.append(step(-1, "Previous", "‹"), value, step(1, "Next", "›"));
+      row.append(box);
+      return (chosen) => (value.textContent = options[chosen]);
+    }
+    function build() {
+      let group = null;
+      rows = game.wardrobe().map((choice, i) => {
+        if (choice.group !== group) {
+          group = choice.group;
+          const title = document.createElement("h3");
+          title.textContent = group;
+          $("choices").append(title);
+        }
+        const row = document.createElement("div");
+        row.className = "choice";
+        const label = document.createElement("span");
+        label.textContent = choice.name;
+        row.append(label);
+        $("choices").append(row);
+        const isColor = String(choice.options[0]).startsWith("#");
+        return (isColor ? swatches : stepper)(row, i, choice);
+      });
+      // Until now this may have been the seed of a random look.
+      if (look[0] === 255) look = game.randomLook(new DataView(look.buffer).getUint32(1, true));
+      keepLook();
+      refresh();
+      $("design").disabled = false;
+    }
+    function show(open) {
+      $("designer").hidden = !open;
+      $("menu-main").hidden = open;
+    }
+    $("design").addEventListener("click", () => show(true));
+    $("design-done").addEventListener("click", () => show(false));
+    $("reroll").addEventListener("click", () => {
+      look = game.randomLook(randomSeed());
+      keepLook();
+      refresh();
+    });
+    return { build, open: () => playing() ? false : !$("designer").hidden };
+  })();
   $("menu").addEventListener("submit", (event) => {
     event.preventDefault();
     if ($("join").disabled) return;
@@ -654,6 +731,7 @@ window.shell = (() => {
     takeControls,
     takeJoin: net.takeJoin,
     look: () => (debug("look") === null ? look : seededLook(Number(debug("look")) >>> 0)),
+    designing: designer.open,
     send: net.send,
     receive: net.receive,
     refused: showMenu,
@@ -666,6 +744,7 @@ window.shell = (() => {
     pose: () => debug("pose") ?? undefined,
     ready() {
       Host = game.Host;
+      designer.build();
       prepareMenu();
       document.body.dataset.ready = "true";
     },

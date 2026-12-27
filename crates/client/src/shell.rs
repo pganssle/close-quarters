@@ -33,6 +33,9 @@ extern "C" {
     pub fn take_join() -> Option<String>;
     #[wasm_bindgen(js_namespace = shell)]
     pub fn look() -> Vec<u8>;
+    /// Whether the avatar designer is open.
+    #[wasm_bindgen(js_namespace = shell)]
+    pub fn designing() -> bool;
     #[wasm_bindgen(js_namespace = shell)]
     pub fn send(bytes: &[u8]);
     /// The oldest unread message from the host.

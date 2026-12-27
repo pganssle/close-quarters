@@ -19,8 +19,10 @@ use std::f32::consts::PI;
 /// Distance from the middle of the head to the camera.
 const CAMERA_DISTANCE: f32 = 0.74;
 const DROPS: usize = 6;
+/// Where the camera goes to show the clothes in the avatar designer.
+const FAR_CAMERA: Vec3 = Vec3::new(0.0, -0.13, 1.55);
 /// Nothing further down than this is ever in the picture.
-const FLOOR: f32 = -0.36;
+const FLOOR: f32 = -0.62;
 
 /// The avatar itself is on a layer of its own, because it does not see itself.
 const SELF: RenderLayers = RenderLayers::layer(1);
@@ -66,6 +68,9 @@ const PARTS: [Part; 13] = [
     Part::Mirror { left: true },
     Part::Mirror { left: false },
 ];
+
+#[derive(Component)]
+pub struct MainCamera;
 
 #[derive(Component)]
 pub struct Drop(usize);
@@ -270,6 +275,7 @@ pub fn setup(
                 ));
             }
             rig.spawn((
+                MainCamera,
                 Camera3d::default(),
                 both.clone(),
                 Projection::from(PerspectiveProjection {
@@ -393,6 +399,7 @@ pub fn update(
         )>,
         Query<(&Drop, &mut Transform)>,
         Placed<FarLight>,
+        Placed<MainCamera>,
     )>,
     mut lights: ParamSet<(
         Single<&mut PointLight, With<MuzzleLight>>,
@@ -400,6 +407,7 @@ pub fn update(
     )>,
     mut person: Local<Option<Person>>,
     mut mesh: Local<Vec<Vec3>>,
+    mut distance: Local<f32>,
 ) {
     let look = game
         .own_view()
@@ -451,6 +459,14 @@ pub fn update(
     // Face space looks along +z, the simulation's yaw 0 along -z.
     **placed.p0() = Transform::from_translation(sim::world::eye(game.pos))
         .with_rotation(Quat::from_rotation_y(game.yaw + PI));
+
+    let wanted = if shell::designing() { 1.0 } else { 0.0 };
+    *distance += (wanted - *distance) * (1.0 - (-time.delta_secs() / 0.18).exp());
+    let near = Vec3::new(0.0, 0.0, CAMERA_DISTANCE);
+    **placed.p4() = Transform::from_translation(near.lerp(FAR_CAMERA, *distance)).looking_at(
+        Vec3::new(0.0, -0.018, 0.0).lerp(FAR_CAMERA.with_z(0.0), *distance),
+        Vec3::Y,
+    );
 
     lights.p0().intensity = game.flash * 150_000.0;
     let (at, brightness) = game.far_flash;

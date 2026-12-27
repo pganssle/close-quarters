@@ -70,7 +70,7 @@ canvas { display: block; outline: none; }
 #menu input { width: 100%; accent-color: var(--accent); }
 :is(#menu, .panel) :is(input:not([type=range]), button, select) { font: inherit; font-size: 1.15rem; padding: 10px 12px; border: 0; }
 #menu input:not([type=range]), .panel input { background: #f3ead9; color: #14110e; }
-#menu > button { width: 100%; margin-top: 12px; }
+#menu-main > button, #designer .done button { width: 100%; margin-top: 12px; }
 :is(#menu, .panel) button { cursor: pointer; background: #f3ead926; color: var(--ink); }
 :is(#menu, .panel) button:hover { background: #f3ead940; }
 #menu #join { background: var(--accent); color: #14110e; font-weight: 700; }
@@ -103,3 +103,15 @@ canvas { display: block; outline: none; }
 #settings dt { font-weight: 600; }
 #settings dd { margin: 0; color: var(--dim); }
 #settings form button { width: 100%; }
+
+#designer h2 { margin: 0 0 4px; font-size: 1.6rem; }
+#designer h3 { margin: 16px 0 6px; font-size: 1.1rem; }
+#designer .done { position: sticky; bottom: -24px; display: flex; gap: 8px; margin-top: 14px; padding: 10px 0 24px; background: #14110e; }
+#designer .done button { margin: 0; }
+.choice { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 36px; }
+.stepper { display: flex; align-items: center; }
+.stepper output { width: 132px; text-align: center; }
+#menu .stepper button { width: 34px; height: 32px; margin: 0; padding: 0; font-size: 1.3rem; line-height: 1; }
+.swatches { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 5px; max-width: 220px; margin: 5px 0; }
+#menu .swatches button { width: 22px; height: 22px; margin: 0; padding: 0; border: 0; border-radius: 50%; }
+#menu .swatches button[aria-pressed=true] { outline: 2px solid var(--ink); outline-offset: 2px; }
