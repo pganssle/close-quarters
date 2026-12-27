@@ -3,7 +3,7 @@
 
 use crate::shell::{self, object};
 use bevy::prelude::*;
-use face::{Mood, Situation, Stimulus, Threat};
+use face::{Look, Mood, RANDOM, Situation, Stimulus, Threat};
 use sim::{
     ClientMsg, Event, Input, Map, PlayerId, PlayerView, ServerMsg, Snapshot, Weapon, bearing,
     map::{Floor, PickupKind, TILE, Tile},
@@ -322,6 +322,13 @@ impl Game {
     }
 }
 
+/// The look picked in the menu.
+pub fn chosen_look() -> Look {
+    // Anything else would be left over from an older version of the page.
+    let bytes = shell::look().try_into().unwrap_or([RANDOM; 14]);
+    Look::from_bytes(bytes)
+}
+
 fn segment_distance(p: Vec2, a: Vec2, b: Vec2) -> f32 {
     let line = b - a;
     let t = ((p - a).dot(line) / line.length_squared().max(1e-6)).clamp(0.0, 1.0);
@@ -337,7 +344,7 @@ pub fn receive(mut game: ResMut<Game>, time: Res<Time>) {
         let join = ClientMsg::Join {
             version: protocol::VERSION,
             name,
-            look: shell::look(),
+            look: chosen_look().to_bytes(),
         };
         shell::send(&protocol::encode(&join));
     }

@@ -146,7 +146,7 @@ mod tests {
             &encode(&ClientMsg::Join {
                 version,
                 name: name.into(),
-                look: 3,
+                look: [3; 14],
             }),
         );
     }
@@ -222,7 +222,7 @@ mod tests {
             &encode(&ClientMsg::Join {
                 version,
                 name: "Old".into(),
-                look: 0,
+                look: [0; 14],
             }),
         );
         let answer = messages(&mut host, 0.1, 1);

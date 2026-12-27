@@ -8,8 +8,10 @@ mod avatar;
 mod game;
 mod host;
 mod others;
+mod people;
 mod scenery;
 mod shell;
+mod wardrobe;
 
 use bevy::{prelude::*, window::WindowResolution};
 
@@ -30,7 +32,7 @@ fn main() {
         .init_resource::<game::Game>()
         .add_systems(
             Startup,
-            (avatar::setup, others::setup, scenery::load, scenery::setup),
+            (people::setup, scenery::load, scenery::setup, avatar::setup).chain(),
         )
         .add_systems(
             Update,

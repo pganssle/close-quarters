@@ -3,6 +3,7 @@ use crate::{
     bot::{Brain, Senses},
     forward,
     map::PickupKind,
+    protocol::Look,
     protocol::{Event, Own, clean_name},
     right,
     rng::Rng,
@@ -45,7 +46,7 @@ pub struct Config {
 struct Player {
     id: PlayerId,
     name: String,
-    look: u32,
+    look: Look,
     brain: Option<Brain>,
     input: Input,
     input_age: f32,
@@ -139,7 +140,7 @@ impl World {
         self.match_number
     }
 
-    pub fn join(&mut self, name: &str, look: u32) -> PlayerId {
+    pub fn join(&mut self, name: &str, look: Look) -> PlayerId {
         let id = self.add(clean_name(name), look, None);
         self.balance_bots();
         id
@@ -249,7 +250,7 @@ impl World {
         })
     }
 
-    fn add(&mut self, name: String, look: u32, brain: Option<Brain>) -> PlayerId {
+    fn add(&mut self, name: String, look: Look, brain: Option<Brain>) -> PlayerId {
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1).max(1);
         self.players.push(Player {
@@ -295,7 +296,8 @@ impl World {
             } else {
                 free[self.rng.below(free.len())].to_owned()
             };
-            let look = self.rng.next_u32();
+            let mut look = [255; 14];
+            look[1..5].copy_from_slice(&self.rng.next_u32().to_le_bytes());
             self.add(name, look, Some(Brain::default()));
         }
     }
@@ -656,7 +658,7 @@ mod tests {
     /// first one facing the second.
     fn duel() -> (World, PlayerId, PlayerId) {
         let mut w = world(0);
-        let (a, b) = (w.join("a", 1), w.join("b", 2));
+        let (a, b) = (w.join("a", [1; 14]), w.join("b", [2; 14]));
         w.players[0].pos = tile_center(IVec2::new(1, 1));
         w.players[1].pos = tile_center(IVec2::new(5, 1));
         w.set_input(
@@ -811,7 +813,7 @@ mod tests {
     #[test]
     fn players_start_out_facing_the_middle_of_the_map() {
         let mut w = world(0);
-        let id = w.join("a", 0);
+        let id = w.join("a", [0; 14]);
         w.step(DT);
         let p = &w.players[0];
         let middle = w.map.size.as_vec2() * crate::map::TILE / 2.0;
@@ -942,7 +944,7 @@ mod tests {
     fn bots_make_room_for_humans_and_come_back() {
         let mut w = world(4);
         assert_eq!(w.players.len(), 4);
-        let ids: Vec<_> = (0..5).map(|i| w.join("human", i)).collect();
+        let ids: Vec<_> = (0..5).map(|i| w.join("human", [i; 14])).collect();
         assert_eq!(w.players.len(), 5);
         assert!(w.players.iter().all(|p| p.brain.is_none()));
         for id in ids {
@@ -959,7 +961,7 @@ mod tests {
             first_map: Map::COUNT - 1,
             seed: 1,
         });
-        let id = w.join("a", 0);
+        let id = w.join("a", [0; 14]);
         run(&mut w, 1.1);
         assert!(w.snapshot(id, &[]).unwrap().intermission);
         run(&mut w, INTERMISSION);

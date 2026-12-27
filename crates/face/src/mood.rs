@@ -281,7 +281,7 @@ impl Mood {
         let looking_at = threat.map(|t| t.bearing).or(self.glance.map(|(at, _)| at));
         let (gaze, turn) = match looking_at {
             Some(at) => (
-                Vec2::new((at * 4.0).tanh() * 0.42, 0.0),
+                Vec2::new((at * 4.0).tanh() * 0.5, 0.0),
                 at.clamp(-1.2, 1.2) * 0.22,
             ),
             None if now.reloading => (Vec2::new(-0.12, -0.55), 0.0),

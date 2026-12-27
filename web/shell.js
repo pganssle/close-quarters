@@ -23,9 +23,23 @@ window.shell = (() => {
 
   // --- Menu -------------------------------------------------------------
 
-  const randomLook = () => crypto.getRandomValues(new Uint32Array(1))[0];
-  let look = Number(saved.get("look", randomLook())) >>> 0;
-  saved.set("look", look);
+  const randomSeed = () => crypto.getRandomValues(new Uint32Array(1))[0];
+  /** One byte per choice in the designer. A first byte of 255 means random. */
+  const seededLook = (seed) => {
+    const bytes = new Uint8Array(14);
+    bytes[0] = 255;
+    new DataView(bytes.buffer).setUint32(1, seed, true);
+    return bytes;
+  };
+  let look = seededLook(randomSeed());
+  try {
+    const kept = JSON.parse(saved.get("avatar", "null"));
+    if (kept?.length === look.length) look = Uint8Array.from(kept);
+  } catch {
+    // Whatever is stored there is not ours.
+  }
+  const keepLook = () => saved.set("avatar", JSON.stringify([...look]));
+  keepLook();
   $("name").value = query.get("name") ?? saved.get("name", "");
   $("sensitivity").value = saved.get("sensitivity", 1);
   $("sensitivity").addEventListener("input", (e) => saved.set("sensitivity", e.target.value));
@@ -33,8 +47,8 @@ window.shell = (() => {
     button.addEventListener("click", () => $("settings").showModal());
   }
   $("reroll").addEventListener("click", () => {
-    look = randomLook();
-    saved.set("look", look);
+    look = game.randomLook(randomSeed());
+    keepLook();
   });
   $("menu").addEventListener("submit", (event) => {
     event.preventDefault();
@@ -292,7 +306,7 @@ window.shell = (() => {
 
     /** Runs a match in this tab. */
     function host({ map, players, minutes }) {
-      const match = new Host(map, players, minutes, randomLook());
+      const match = new Host(map, players, minutes, randomSeed());
       hosting = new Hosting({
         invite: (text) => ($("invite-link").value = linkTo(text)),
         opened() {},
@@ -639,7 +653,7 @@ window.shell = (() => {
   return {
     takeControls,
     takeJoin: net.takeJoin,
-    look: () => Number(debug("look") ?? look) >>> 0,
+    look: () => (debug("look") === null ? look : seededLook(Number(debug("look")) >>> 0)),
     send: net.send,
     receive: net.receive,
     refused: showMenu,

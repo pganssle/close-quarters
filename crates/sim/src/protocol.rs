@@ -4,9 +4,13 @@ use crate::weapon::{Slot, Weapon};
 use glam::Vec2;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
+/// How a player looks. Only the client knows what the bytes stand for, except
+/// that a first byte of 255 asks for random looks made from the others.
+pub type Look = [u8; 14];
+
 /// Bumped whenever a message changes shape, so that two browsers holding
 /// different versions of the page find out instead of misreading bytes.
-pub const VERSION: u16 = 1;
+pub const VERSION: u16 = 2;
 
 pub const MAX_NAME_CHARS: usize = 16;
 
@@ -28,8 +32,7 @@ pub enum ClientMsg {
     Join {
         version: u16,
         name: String,
-        /// Seeds the avatar's looks.
-        look: u32,
+        look: Look,
     },
     Input(Input),
 }
@@ -78,7 +81,7 @@ pub struct Own {
 pub struct PlayerView {
     pub id: PlayerId,
     pub name: String,
-    pub look: u32,
+    pub look: Look,
     pub bot: bool,
     pub pos: Vec2,
     pub yaw: f32,

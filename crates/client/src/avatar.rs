@@ -1,41 +1,57 @@
 //! The player's own head, and the camera that stares at it.
 
-use crate::{game::Game, shell};
-use bevy::{
-    asset::RenderAssetUsages, mesh::Indices, prelude::*, render::render_resource::PrimitiveTopology,
+use crate::{
+    game::{self, Game},
+    people::{Fabric, People, hair_of, to_mesh},
+    shell,
 };
-use face::{Expression, Look, geometry};
+use bevy::prelude::*;
+use face::{
+    Expression, Look,
+    model::{self, Cut, Item, Kit, Shape},
+};
 use std::f32::consts::PI;
 
 /// Distance from the middle of the head to the camera.
 const CAMERA_DISTANCE: f32 = 0.74;
 const DROPS: usize = 6;
+/// Nothing further down than this is ever in the picture.
+const FLOOR: f32 = -0.36;
 
 #[derive(Component)]
 pub struct Rig;
 
-#[derive(Component)]
-pub struct Head;
-
-#[derive(Component)]
-pub struct Eye {
-    left: bool,
-}
-
-/// Parts whose mesh follows the expression.
-#[derive(Component, Clone, Copy, PartialEq)]
+/// A part of the avatar whose mesh follows the expression.
+#[derive(Component, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Part {
     Skin,
-    Brows,
-    Mouth,
+    Wounds,
+    Beard,
     Hair,
+    Brows,
+    Lashes,
+    Outfit,
+    Teeth,
+    Tongue,
+    Eye { left: bool },
 }
+
+const PARTS: [Part; 11] = [
+    Part::Skin,
+    Part::Wounds,
+    Part::Beard,
+    Part::Hair,
+    Part::Brows,
+    Part::Lashes,
+    Part::Outfit,
+    Part::Teeth,
+    Part::Tongue,
+    Part::Eye { left: true },
+    Part::Eye { left: false },
+];
 
 #[derive(Component)]
 pub struct Drop(usize);
-
-#[derive(Component)]
-pub struct Bust;
 
 #[derive(Component)]
 pub struct MuzzleLight;
@@ -43,118 +59,199 @@ pub struct MuzzleLight;
 #[derive(Component)]
 pub struct FarLight;
 
-pub fn to_mesh(shape: geometry::Shape) -> Mesh {
-    Mesh::new(
-        PrimitiveTopology::TriangleList,
-        RenderAssetUsages::default(),
-    )
-    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, shape.positions)
-    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, shape.normals)
-    .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, shape.colors)
-    .with_inserted_indices(Indices::U32(shape.indices))
+/// What does not change as long as the look stays the same.
+pub struct Person {
+    look: Look,
+    rest: Vec<Vec3>,
+    waist: f32,
+    skin: Cut,
+    face: Cut,
+    beard: Cut,
+    hair: Option<(Item, Cut)>,
+    brows: Cut,
+    lashes: Cut,
+    outfit: Cut,
+    teeth: Cut,
+    tongue: Cut,
 }
 
-fn part_mesh(part: Part, look: &Look, pose: &Expression) -> Mesh {
-    to_mesh(match part {
-        Part::Skin => geometry::skin(look, pose),
-        Part::Brows => geometry::brows(look, pose),
-        Part::Mouth => geometry::mouth(look, pose),
-        Part::Hair => geometry::hair(look, pose),
+impl Person {
+    fn new(kit: &Kit, look: Look) -> Self {
+        let outfit = look.outfit as usize;
+        let rest = kit.person(&look);
+        Self {
+            look,
+            waist: model::WAIST * kit.eye_height(&rest),
+            rest,
+            skin: kit.bare_skin(outfit, FLOOR, true),
+            face: kit.bare_skin(outfit, -0.13, true),
+            beard: kit.beard_skin(look.beard),
+            hair: hair_of(&look).map(|hair| (hair, kit.cut(hair, FLOOR))),
+            brows: kit.cut(Item::Brows(look.brows as usize), FLOOR),
+            lashes: kit.cut(Item::Lashes, FLOOR),
+            outfit: kit.cut(Item::Outfit(outfit), FLOOR),
+            teeth: kit.cut(Item::Teeth, FLOOR),
+            tongue: kit.cut(Item::Tongue, FLOOR),
+        }
+    }
+
+    fn shape(&self, part: Part, kit: &Kit, mesh: &[Vec3], pose: &Expression) -> Shape {
+        match part {
+            Part::Skin => kit.skin(&self.skin, mesh, pose),
+            Part::Wounds => {
+                let mut shape = kit.skin(&self.face, mesh, &Expression::default());
+                for (at, normal) in std::iter::zip(&mut shape.positions, &shape.normals) {
+                    *at = (Vec3::from(*at) + Vec3::from(*normal) * 0.0003).to_array();
+                }
+                shape
+            }
+            Part::Beard => kit.beard(&self.beard, mesh, self.look.beard, self.look.hair_rgb()),
+            Part::Hair => self
+                .hair
+                .as_ref()
+                .map(|(hair, cut)| kit.worn(*hair, cut, mesh))
+                .unwrap_or_default(),
+            Part::Brows => kit.worn(Item::Brows(self.look.brows as usize), &self.brows, mesh),
+            Part::Lashes => kit.worn(Item::Lashes, &self.lashes, mesh),
+            Part::Outfit => {
+                let mut shape =
+                    kit.worn(Item::Outfit(self.look.outfit as usize), &self.outfit, mesh);
+                model::dye(&mut shape, &self.look, self.waist);
+                shape
+            }
+            Part::Teeth => kit.worn(Item::Teeth, &self.teeth, mesh),
+            Part::Tongue => kit.worn(Item::Tongue, &self.tongue, mesh),
+            Part::Eye { .. } => model::eyeball(pose.pupil, pose.blood),
+        }
+    }
+}
+
+fn material(part: Part, fabric: &Fabric) -> Option<&Handle<StandardMaterial>> {
+    Some(match part {
+        Part::Skin => &fabric.skin,
+        Part::Beard => &fabric.beard,
+        Part::Hair => &fabric.hair,
+        Part::Brows => &fabric.brows,
+        Part::Lashes => &fabric.lashes,
+        Part::Outfit => &fabric.outfit,
+        Part::Teeth => &fabric.teeth,
+        Part::Tongue => &fabric.tongue,
+        Part::Eye { .. } => &fabric.eyes,
+        // This is the same for everyone.
+        Part::Wounds => return None,
     })
+}
+
+/// Which way the eyes point.
+fn gaze(pose: &Expression) -> Quat {
+    let limit = Vec2::splat(model::MAX_GAZE);
+    let gaze = pose.gaze.clamp(-limit, limit);
+    let head = Quat::from_euler(EulerRot::YXZ, pose.head.x, -pose.head.y, -pose.head.z);
+    head * Quat::from_euler(EulerRot::YXZ, gaze.x, -gaze.y, 0.0)
 }
 
 pub fn setup(
     mut commands: Commands,
+    mut people: ResMut<People>,
     mut meshes: ResMut<Assets<Mesh>>,
+    mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    let look = Look::from_seed(shell::look());
-    let pose = Expression::default();
-    let mut material = |roughness: f32, reflectance: f32| {
-        materials.add(StandardMaterial {
-            perceptual_roughness: roughness,
-            reflectance,
-            ..default()
-        })
-    };
-    let matte = material(0.62, 0.35);
-    let hairy = material(0.8, 0.2);
-    let wet = material(0.12, 0.6);
-
-    let head = commands
-        .spawn((Head, Transform::default(), Visibility::default()))
-        .with_children(|head| {
-            for (part, material) in [
-                (Part::Skin, &matte),
-                (Part::Brows, &hairy),
-                (Part::Mouth, &matte),
-                (Part::Hair, &hairy),
-            ] {
-                head.spawn((
+    let wounds = materials.add(StandardMaterial {
+        base_color_texture: Some(people.wounds(&mut images)),
+        alpha_mode: AlphaMode::Mask(1.0),
+        perceptual_roughness: 0.25,
+        reflectance: 0.6,
+        ..default()
+    });
+    let wet = materials.add(StandardMaterial {
+        base_color: Color::srgba(0.8, 0.85, 0.9, 0.45),
+        alpha_mode: AlphaMode::Blend,
+        perceptual_roughness: 0.05,
+        reflectance: 0.8,
+        ..default()
+    });
+    let drop = meshes.add(Sphere::new(1.0));
+    commands
+        .spawn((Rig, Transform::default(), Visibility::default()))
+        .with_children(|rig| {
+            for part in PARTS {
+                let material = match part {
+                    Part::Wounds => wounds.clone(),
+                    _ => default(),
+                };
+                rig.spawn((
                     part,
-                    Mesh3d(meshes.add(part_mesh(part, &look, &pose))),
-                    MeshMaterial3d(material.clone()),
+                    Mesh3d(meshes.add(to_mesh(model::eyeball(1.0, 0.0)))),
+                    MeshMaterial3d(material),
+                    bevy::camera::visibility::NoFrustumCulling,
                 ));
             }
-            for left in [true, false] {
-                head.spawn((
-                    Eye { left },
-                    Mesh3d(meshes.add(to_mesh(geometry::eyeball(&look, 1.0, 0.0)))),
-                    MeshMaterial3d(wet.clone()),
-                ));
-            }
-            let drop = meshes.add(Sphere::new(1.0));
             for i in 0..DROPS {
-                head.spawn((
+                rig.spawn((
                     Drop(i),
                     Mesh3d(drop.clone()),
                     MeshMaterial3d(wet.clone()),
                     Transform::from_scale(Vec3::ZERO),
                 ));
             }
-        })
-        .id();
-    commands
-        .spawn((Rig, Transform::default(), Visibility::default()))
-        .add_child(head)
-        .with_children(|rig| {
-            rig.spawn((
-                Bust,
-                Mesh3d(meshes.add(to_mesh(geometry::bust(&look)))),
-                MeshMaterial3d(material(0.85, 0.2)),
-            ));
             rig.spawn((
                 Camera3d::default(),
                 Projection::from(PerspectiveProjection {
-                    fov: 0.50,
+                    fov: 0.42,
                     near: 0.05,
                     far: 120.0,
                     ..default()
                 }),
                 bevy::core_pipeline::tonemapping::Tonemapping::AcesFitted,
                 Transform::from_xyz(0.0, 0.0, CAMERA_DISTANCE)
-                    .looking_at(Vec3::new(0.0, -0.012, 0.0), Vec3::Y),
+                    .looking_at(Vec3::new(0.0, -0.018, 0.0), Vec3::Y),
             ));
             // A soft key light that travels with the face, or it would be
             // unreadable in dark corners.
             rig.spawn((
-                PointLight {
-                    intensity: 19_000.0,
-                    range: 2.0,
-                    radius: 0.1,
+                SpotLight {
+                    intensity: 24_000.0,
+                    range: 2.5,
+                    radius: 0.06,
+                    color: Color::srgb(1.0, 0.95, 0.88),
+                    outer_angle: 0.5,
+                    inner_angle: 0.35,
+                    shadow_maps_enabled: true,
+                    shadow_map_near_z: 0.3,
+                    shadow_depth_bias: 0.004,
+                    shadow_normal_bias: 0.6,
                     ..default()
                 },
-                Transform::from_xyz(-0.35, 0.35, 0.62),
+                Transform::from_xyz(-0.42, 0.40, 0.70).looking_at(Vec3::ZERO, Vec3::Y),
             ));
-            rig.spawn((
-                PointLight {
-                    intensity: 9_000.0,
-                    range: 2.0,
-                    color: Color::srgb(0.6, 0.75, 1.0),
-                    ..default()
-                },
-                Transform::from_xyz(0.45, 0.15, -0.25),
-            ));
+            for (at, intensity, color) in [
+                (
+                    Vec3::new(0.50, 0.12, 0.45),
+                    2_500.0,
+                    Color::srgb(0.88, 0.92, 1.0),
+                ),
+                (
+                    Vec3::new(0.40, 0.22, -0.32),
+                    11_000.0,
+                    Color::srgb(0.6, 0.75, 1.0),
+                ),
+                (
+                    Vec3::new(-0.42, 0.20, -0.30),
+                    5_000.0,
+                    Color::srgb(1.0, 0.8, 0.6),
+                ),
+            ] {
+                rig.spawn((
+                    PointLight {
+                        intensity,
+                        range: 2.0,
+                        color,
+                        ..default()
+                    },
+                    Transform::from_translation(at),
+                ));
+            }
             rig.spawn((
                 MuzzleLight,
                 PointLight {
@@ -184,25 +281,43 @@ type Placed<'w, 's, Marker> = Single<'w, 's, &'static mut Transform, With<Marker
 pub fn update(
     mut game: ResMut<Game>,
     time: Res<Time>,
+    mut people: ResMut<People>,
     mut meshes: ResMut<Assets<Mesh>>,
+    mut images: ResMut<Assets<Image>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
     mut placed: ParamSet<(
         Placed<Rig>,
-        Placed<Head>,
-        Query<(&Eye, &Mesh3d, &mut Transform)>,
+        Query<(
+            &Part,
+            &Mesh3d,
+            &mut MeshMaterial3d<StandardMaterial>,
+            &mut Transform,
+        )>,
         Query<(&Drop, &mut Transform)>,
         Placed<FarLight>,
     )>,
-    parts: Query<(&Part, &Mesh3d)>,
-    bust: Single<&Mesh3d, With<Bust>>,
     mut lights: ParamSet<(
         Single<&mut PointLight, With<MuzzleLight>>,
         Single<&mut PointLight, With<FarLight>>,
     )>,
-    mut shown_look: Local<Option<u32>>,
+    mut person: Local<Option<Person>>,
+    mut mesh: Local<Vec<Vec3>>,
 ) {
-    let seed = game.own_view().map_or_else(shell::look, |p| p.look);
-    let look = Look::from_seed(seed);
-    let new_look = shown_look.replace(seed) != Some(seed);
+    let look = game
+        .own_view()
+        .map_or_else(game::chosen_look, |p| Look::from_bytes(p.look));
+    if person.as_ref().is_none_or(|p| p.look != look) {
+        *person = Some(Person::new(&people.kit, look));
+        let fabric = people.fabric(&look, &mut images, &mut materials);
+        for (part, _, mut shown, _) in &mut placed.p1() {
+            if let Some(material) = material(*part, &fabric) {
+                shown.0 = material.clone();
+            }
+        }
+    }
+    let Some(person) = person.as_ref() else {
+        return;
+    };
 
     let situation = game.situation();
     let mut pose = game.mood.update(&situation, time.delta_secs());
@@ -210,30 +325,27 @@ pub fn update(
         pose = named_pose(&name).unwrap_or(pose);
     }
 
-    for (part, mesh) in &parts {
-        // Hair only moves where it is a beard on a moving jaw.
-        if *part != Part::Hair || look.beard || new_look {
-            // Replacing an existing asset can only fail for stale handles.
-            let _ = meshes.insert(&mesh.0, part_mesh(*part, &look, &pose));
+    let kit = &people.kit;
+    kit.express(&person.rest, &pose, &mut mesh);
+    for (part, handle, shown, mut transform) in &mut placed.p1() {
+        // Replacing an existing asset can only fail for stale handles.
+        let _ = meshes.insert(&handle.0, to_mesh(person.shape(*part, kit, &mesh, &pose)));
+        match *part {
+            Part::Eye { left } => {
+                *transform =
+                    Transform::from_translation(kit.eye(&mesh, left)).with_rotation(gaze(&pose));
+            }
+            Part::Wounds => {
+                if let Some(mut material) = materials.get_mut(&shown.0) {
+                    // The picture says how much has to be lost for each spot.
+                    material.alpha_mode = AlphaMode::Mask((1.0 - pose.blood).max(0.01));
+                }
+            }
+            _ => {}
         }
     }
-    if new_look {
-        let _ = meshes.insert(&bust.0, to_mesh(geometry::bust(&look)));
-    }
-    for (eye, mesh, mut transform) in &mut placed.p2() {
-        let _ = meshes.insert(
-            &mesh.0,
-            to_mesh(geometry::eyeball(&look, pose.pupil, pose.blood)),
-        );
-        let gaze = pose.gaze.clamp(
-            Vec2::splat(-geometry::MAX_GAZE),
-            Vec2::splat(geometry::MAX_GAZE),
-        );
-        *transform = Transform::from_translation(geometry::eye_center(&look, eye.left))
-            .with_rotation(Quat::from_euler(EulerRot::YXZ, gaze.x, -gaze.y, 0.0));
-    }
-    let drops: Vec<_> = geometry::sweat(&look, &pose, time.elapsed_secs()).collect();
-    for (drop, mut transform) in &mut placed.p3() {
+    let drops: Vec<_> = kit.sweat(&mesh, &pose, time.elapsed_secs()).collect();
+    for (drop, mut transform) in &mut placed.p2() {
         let (at, size) = drops.get(drop.0).copied().unwrap_or_default();
         *transform = Transform::from_translation(at).with_scale(Vec3::new(0.8, 1.15, 0.7) * size);
     }
@@ -241,16 +353,11 @@ pub fn update(
     // Face space looks along +z, the simulation's yaw 0 along -z.
     **placed.p0() = Transform::from_translation(sim::world::eye(game.pos))
         .with_rotation(Quat::from_rotation_y(game.yaw + PI));
-    // The head turns on the neck, not around its own middle.
-    let neck = Vec3::new(0.0, -0.09, -0.03);
-    let turn = Quat::from_euler(EulerRot::YXZ, pose.head.x, -pose.head.y, -pose.head.z);
-    **placed.p1() =
-        Transform::from_translation(neck + turn * -neck + pose.shake).with_rotation(turn);
 
     lights.p0().intensity = game.flash * 150_000.0;
     let (at, brightness) = game.far_flash;
     lights.p1().intensity = brightness * 2_000_000.0;
-    placed.p4().translation = Vec3::new(at.x, 1.4, at.y);
+    placed.p3().translation = Vec3::new(at.x, 1.4, at.y);
 }
 
 /// Fixed expressions for `?pose=`.

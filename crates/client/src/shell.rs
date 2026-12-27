@@ -32,7 +32,7 @@ extern "C" {
     #[wasm_bindgen(js_namespace = shell, js_name = takeJoin)]
     pub fn take_join() -> Option<String>;
     #[wasm_bindgen(js_namespace = shell)]
-    pub fn look() -> u32;
+    pub fn look() -> Vec<u8>;
     #[wasm_bindgen(js_namespace = shell)]
     pub fn send(bytes: &[u8]);
     /// The oldest unread message from the host.
