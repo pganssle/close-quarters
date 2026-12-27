@@ -45,7 +45,10 @@ canvas { display: block; outline: none; }
 #announcement { top: 62px; left: 0; right: 0; text-align: center; font-size: 1.7rem; font-weight: 600; }
 #announcement.show { animation: fade 2.4s forwards; }
 #announcement:not(.show, .stay) { opacity: 0; }
-#unlocked { left: 50%; bottom: 120px; translate: -50%; padding: 8px 18px; background: var(--panel); }
+#unlocked { left: 50%; bottom: 120px; translate: -50%; display: flex; gap: 8px; }
+#unlocked > * { margin: 0; padding: 8px 18px; border: 0; background: var(--panel); color: inherit; font: inherit; }
+#unlocked button { pointer-events: auto; cursor: pointer; }
+#unlocked button:hover { background: #3a342d; }
 @keyframes fade { 0%, 75% { opacity: 1; } 100% { opacity: 0; } }
 
 #scores { position: fixed; top: 14vh; left: 50%; translate: -50%; width: min(440px, 90vw);
@@ -74,13 +77,9 @@ canvas { display: block; outline: none; }
 #menu #join:disabled { opacity: .5; cursor: progress; }
 :is(#menu, .panel) :focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
 #menu #problem { color: var(--bad); margin: 14px 0; min-height: 1.4em; }
-#menu summary { cursor: pointer; padding: 6px 0; font-weight: 600; }
-#menu dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 18px; margin: 6px 0 14px; }
-#menu dt { font-weight: 600; }
-#menu dd { margin: 0; color: var(--dim); }
-#settings { border: 0; margin: 16px 0 0; padding: 0; }
-#settings label { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
-#settings select { background: #2b2722; color: var(--ink); padding: 6px 8px; font-size: 1rem; }
+#match-options { border: 0; margin: 16px 0 0; padding: 0; }
+#match-options label { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+#match-options select { background: #2b2722; color: var(--ink); padding: 6px 8px; font-size: 1rem; }
 #reply-link { margin-top: 12px; }
 #paste-invite { margin-top: 20px; }
 
@@ -93,3 +92,13 @@ canvas { display: block; outline: none; }
 .copy input { flex: 1; min-width: 0; }
 .copy button { white-space: nowrap; }
 #returned { left: 50%; translate: -50% -50%; }
+
+#settings { inset: 0; margin: auto; translate: none; height: fit-content; max-height: 90vh; border: 0;
+  color: inherit; background: #14110e; }
+#settings::backdrop { background: #0008; }
+#settings input { width: 100%; accent-color: var(--accent); }
+#settings h3 { margin: 18px 0 8px; font-size: 1.15rem; }
+#settings dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 24px; margin: 0 0 18px; }
+#settings dt { font-weight: 600; }
+#settings dd { margin: 0; color: var(--dim); }
+#settings form button { width: 100%; }

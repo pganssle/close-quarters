@@ -25,7 +25,10 @@
     <div class="bar thin"><div id="reload-bar"></div></div>
     <ol id="slots"></ol>
   </div>
-  <p id="unlocked">Click to take control</p>
+  <div id="unlocked">
+    <p>Click to take control</p>
+    <button type="button" class="open-settings">Settings</button>
+  </div>
 </div>
 
 <div id="scores" hidden>
@@ -51,13 +54,31 @@
   <p id="returned-status" role="status"></p>
 </section>
 
+<dialog id="settings" class="panel" aria-labelledby="settings-title">
+  <h2 id="settings-title">Settings</h2>
+  <label for="sensitivity">Mouse speed</label>
+  <input id="sensitivity" type="range" min="0.3" max="3" step="0.1">
+  <h3>Controls</h3>
+  <dl>
+    <dt>Mouse, ← →</dt><dd>Turn</dd>
+    <dt>W A S D, ↑ ↓</dt><dd>Move</dd>
+    <dt>Shift</dt><dd>Run</dd>
+    <dt>Click, Space</dt><dd>Fire</dd>
+    <dt>R</dt><dd>Reload</dd>
+    <dt>1–4, wheel</dt><dd>Change weapon</dd>
+    <dt>Tab</dt><dd>Scores</dd>
+    <dt>Esc</dt><dd>Release the mouse</dd>
+  </dl>
+  <form method="dialog"><button>Done</button></form>
+</dialog>
+
 <form id="menu">
   <h1>Second Person Shooter</h1>
   <p id="intro">You are in a firefight. This is your face.</p>
   <label for="name">Name</label>
   <input id="name" maxlength="16" autocomplete="off" spellcheck="false" required>
   <button type="button" id="reroll">Different face</button>
-  <fieldset id="settings">
+  <fieldset id="match-options">
     <label>Map <select id="map-choice"><option value="0">Warehouse<option value="1">Garden<option value="2">Rooftops</select></label>
     <label>Fill with bots up to <select id="players"><option value="0">No bots<option>2<option>3<option>4<option selected>5<option>6<option>8<option>12</select></label>
     <label>Match length <select id="minutes"><option value="3">3 minutes<option value="6" selected>6 minutes<option value="12">12 minutes</select></label>
@@ -69,21 +90,7 @@
     <div class="copy"><input id="invite-code" autocomplete="off" spellcheck="false" placeholder="Paste it here"><button type="button" id="use-invite">Join</button></div>
   </div>
   <p id="problem" role="alert"></p>
-  <details>
-    <summary>Controls</summary>
-    <dl>
-      <dt>Mouse</dt><dd>Turn (← → also work)</dd>
-      <dt>W A S D</dt><dd>Move</dd>
-      <dt>Shift</dt><dd>Run</dd>
-      <dt>Click / Space</dt><dd>Fire</dd>
-      <dt>R</dt><dd>Reload</dd>
-      <dt>1–4 / wheel</dt><dd>Change weapon</dd>
-      <dt>Tab</dt><dd>Scores</dd>
-      <dt>Esc</dt><dd>Release the mouse, invite players</dd>
-    </dl>
-    <label for="sensitivity">Mouse speed</label>
-    <input id="sensitivity" type="range" min="0.3" max="3" step="0.1">
-  </details>
+  <button type="button" class="open-settings">Settings</button>
 </form>
 <script src="page.js"></script>
 </body>

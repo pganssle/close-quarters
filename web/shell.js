@@ -29,6 +29,9 @@ window.shell = (() => {
   $("name").value = query.get("name") ?? saved.get("name", "");
   $("sensitivity").value = saved.get("sensitivity", 1);
   $("sensitivity").addEventListener("input", (e) => saved.set("sensitivity", e.target.value));
+  for (const button of document.querySelectorAll(".open-settings")) {
+    button.addEventListener("click", () => $("settings").showModal());
+  }
   $("reroll").addEventListener("click", () => {
     look = randomLook();
     saved.set("look", look);
@@ -67,7 +70,7 @@ window.shell = (() => {
   }
 
   function prepareMenu() {
-    $("settings").hidden = invited !== null;
+    $("match-options").hidden = invited !== null;
     $("paste-invite").hidden = invited !== null;
     $("reply-link").hidden = true;
     $("join").disabled = Host === null || invited !== null;
@@ -197,7 +200,7 @@ window.shell = (() => {
     }
   });
   document.addEventListener("mousedown", (event) => {
-    if (!playing() || event.target.closest(".panel")) return;
+    if (!playing() || event.target.closest(".panel, button")) return;
     if (document.pointerLockElement !== canvas) return capture();
     if (event.button === 0) firing = clicked = true;
   });
