@@ -10,7 +10,7 @@ pub type Look = [u8; 14];
 
 /// Bumped whenever a message changes shape, so that two browsers holding
 /// different versions of the page find out instead of misreading bytes.
-pub const VERSION: u16 = 4;
+pub const VERSION: u16 = 5;
 
 pub const MAX_NAME_CHARS: usize = 16;
 
@@ -65,6 +65,8 @@ pub struct Snapshot {
     pub players: Vec<PlayerView>,
     /// Which of the map's pickups are currently there.
     pub pickups: Vec<bool>,
+    /// Which of the map's gates are open.
+    pub gates: Vec<bool>,
     /// What happened since the previous snapshot.
     pub events: Vec<Event>,
     /// Details only the receiving player gets.
@@ -149,6 +151,10 @@ pub enum Event {
     Pickup {
         by: PlayerId,
         index: usize,
+    },
+    /// Reached the end of the tutorial.
+    Finished {
+        who: PlayerId,
     },
     /// Walked into something hard enough to notice.
     Bump {

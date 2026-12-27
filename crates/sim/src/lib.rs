@@ -11,6 +11,7 @@ pub mod host;
 pub mod map;
 pub mod protocol;
 pub mod rng;
+mod tutorial;
 pub mod weapon;
 pub mod world;
 

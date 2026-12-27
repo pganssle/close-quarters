@@ -3,11 +3,12 @@ use crate::{
     bearing,
     bot::{Brain, Senses},
     forward,
-    map::PickupKind,
+    map::{Actor, PickupKind},
     protocol::Look,
     protocol::{Event, Own, clean_name},
     right,
     rng::Rng,
+    tutorial,
     weapon::{Slot, Weapon},
 };
 use glam::Vec2;
@@ -61,6 +62,8 @@ struct Player {
     name: String,
     look: Look,
     brain: Option<Brain>,
+    /// The part this player has in the tutorial, if any.
+    actor: Option<Actor>,
     input: Input,
     input_age: f32,
     /// Presses that arrived since the last step. Kept apart from `input` so
@@ -141,14 +144,32 @@ pub struct World {
     intermission: bool,
     events: Vec<Event>,
     rng: Rng,
+    /// Progress through the tutorial, when that is what is being played.
+    tutorial: Option<Progress>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Progress {
+    /// Where the player starts over after dying.
+    checkpoint: Vec2,
+    finished: bool,
 }
 
 impl World {
     pub fn new(config: Config) -> Self {
         let map = Map::load(config.first_map);
+        let is_tutorial = config.first_map == Map::TUTORIAL;
         let mut world = Self {
             config,
-            map_index: config.first_map % Map::COUNT,
+            map_index: if is_tutorial {
+                Map::TUTORIAL
+            } else {
+                config.first_map % Map::COUNT
+            },
+            tutorial: is_tutorial.then(|| Progress {
+                checkpoint: map.spawns[0],
+                finished: false,
+            }),
             match_number: 0,
             pickups: vec![0.0; map.pickups.len()],
             map,
@@ -159,6 +180,9 @@ impl World {
             events: Vec::new(),
             rng: Rng::new(config.seed),
         };
+        if is_tutorial {
+            world.place_actors();
+        }
         world.balance_bots();
         world
     }
@@ -174,6 +198,11 @@ impl World {
 
     pub fn join(&mut self, name: &str, look: Look) -> PlayerId {
         let id = self.add(clean_name(name), look, None);
+        for p in &mut self.players {
+            if p.actor == Some(Actor::Double) {
+                p.look = look;
+            }
+        }
         self.balance_bots();
         id
     }
@@ -232,7 +261,7 @@ impl World {
                 self.heal(i, dt);
                 self.handle_weapon(i, dt);
                 self.collect(i);
-            } else {
+            } else if self.players[i].actor.is_none() {
                 self.players[i].respawn -= dt;
                 if self.players[i].respawn <= 0.0 {
                     self.spawn(i);
@@ -244,6 +273,9 @@ impl World {
             p.jump_pressed = false;
             p.heal_pressed = false;
             p.input.select = None;
+        }
+        if self.tutorial.is_some() {
+            self.direct();
         }
     }
 
@@ -278,6 +310,9 @@ impl World {
                 })
                 .collect(),
             pickups: self.pickups.iter().map(|left| *left == 0.0).collect(),
+            gates: (0..self.map.gates.len())
+                .map(|i| self.map.gate_open(i))
+                .collect(),
             events: events.to_vec(),
             own: Own {
                 slots: own.slots,
@@ -300,6 +335,7 @@ impl World {
             name,
             look,
             brain,
+            actor: None,
             input: Input::default(),
             input_age: 0.0,
             clicked: false,
@@ -331,6 +367,9 @@ impl World {
     }
 
     fn balance_bots(&mut self) {
+        if self.tutorial.is_some() {
+            return;
+        }
         while self.players.len() > self.config.fill_to {
             let Some(bot) = self.players.iter().rposition(|p| p.brain.is_some()) else {
                 return;
@@ -345,8 +384,7 @@ impl World {
             } else {
                 free[self.rng.below(free.len())].to_owned()
             };
-            let mut look = [255; 14];
-            look[1..5].copy_from_slice(&self.rng.next_u32().to_le_bytes());
+            let look = self.random_look();
             self.add(name, look, Some(Brain::default()));
         }
     }
@@ -370,8 +408,80 @@ impl World {
         }
     }
 
+    fn random_look(&mut self) -> Look {
+        let mut look = [255; 14];
+        look[1..5].copy_from_slice(&self.rng.next_u32().to_le_bytes());
+        look
+    }
+
+    fn place_actors(&mut self) {
+        for (actor, pos) in self.map.actors.clone() {
+            let look = self.random_look();
+            self.add(String::new(), look, Some(Brain::default()));
+            let p = self.players.last_mut().expect("one was just added");
+            p.actor = Some(actor);
+            p.pos = pos;
+            if actor != Actor::Fighter {
+                p.weapon = Weapon::Knife;
+            }
+        }
+    }
+
+    /// Opens gates and keeps track of how far the player has come.
+    fn direct(&mut self) {
+        for i in 0..self.map.gates.len() {
+            // A gate opens when nobody is left alive in the room before it.
+            let west = i
+                .checked_sub(1)
+                .map_or(0, |before| self.map.gates[before].x);
+            let east = self.map.gates[i].x;
+            let occupied = self.players.iter().any(|p| {
+                let x = crate::map::tile_of(p.pos).x;
+                p.actor.is_some() && p.alive() && x > west && x < east
+            });
+            if occupied {
+                break;
+            }
+            if !self.map.gate_open(i) {
+                self.map.open_gate(i);
+            }
+        }
+
+        let Some(progress) = &mut self.tutorial else {
+            return;
+        };
+        for p in self
+            .players
+            .iter_mut()
+            .filter(|p| p.actor.is_none() && p.alive())
+        {
+            for gate in &self.map.gates {
+                let beyond = crate::map::tile_center(*gate + glam::IVec2::X);
+                if p.pos.x > beyond.x && beyond.x > progress.checkpoint.x {
+                    progress.checkpoint = beyond;
+                }
+            }
+            let last = self.map.gates.last().expect("the tutorial has gates");
+            if !progress.finished && crate::map::tile_of(p.pos).x > last.x + 1 {
+                progress.finished = true;
+                self.events.push(Event::Finished { who: p.id });
+            }
+            // Nobody should get stuck because they missed too often.
+            for weapon in Weapon::ALL {
+                let slot = &mut p.slots[weapon.index()];
+                if slot.owned && slot.reserve == 0 {
+                    slot.reserve = weapon.spec().magazine;
+                }
+            }
+        }
+    }
+
     /// Puts a player at the spawn point furthest from any living opponent.
     fn spawn(&mut self, i: usize) {
+        if let Some(progress) = self.tutorial {
+            self.spawn_in_tutorial(i, progress.checkpoint);
+            return;
+        }
         let danger = |spawn: &Vec2| {
             self.players
                 .iter()
@@ -405,16 +515,53 @@ impl World {
         });
     }
 
+    fn spawn_in_tutorial(&mut self, i: usize, pos: Vec2) {
+        let first_time = pos == self.map.spawns[0];
+        let p = &mut self.players[i];
+        let slots = p.slots;
+        p.equip_basics();
+        if slots[Weapon::Knife.index()].owned {
+            p.slots = slots;
+        } else {
+            p.slots[Weapon::Pistol.index()] = Slot::default();
+        }
+        let best = Weapon::ALL.into_iter().rfind(|w| p.slots[w.index()].owned);
+        p.weapon = best.unwrap_or(Weapon::Knife);
+        // The first one is there to be found.
+        p.medpacks = u8::from(!first_time);
+        p.duck = 0.0;
+        p.pos = pos;
+        // The way out is behind the player at first, which is the one place
+        // that they can see.
+        p.yaw = crate::yaw_towards(if first_time { Vec2::NEG_X } else { Vec2::X });
+        p.input.yaw = p.yaw;
+        p.health = MAX_HEALTH;
+        self.events.push(Event::Spawned {
+            who: p.id,
+            yaw: p.yaw,
+        });
+    }
+
     fn think(&mut self, dt: f32) {
+        let visitor = self
+            .players
+            .iter()
+            .find(|p| p.actor.is_none() && p.alive())
+            .map(|p| p.pos);
         let everyone: Vec<(PlayerId, Stand)> = self
             .players
             .iter()
-            .filter(|p| p.alive())
+            // Characters of the tutorial only care about the player.
+            .filter(|p| p.alive() && p.actor.is_none())
             .map(|p| (p.id, p.stand()))
             .collect();
         let there: Vec<bool> = self.pickups.iter().map(|left| *left == 0.0).collect();
         for p in &mut self.players {
             if !p.alive() {
+                continue;
+            }
+            if let Some(actor) = p.actor.filter(|a| *a != Actor::Fighter) {
+                p.input = tutorial::act(actor, &self.map, p.pos, p.yaw, visitor, dt);
                 continue;
             }
             let stand = p.stand();
