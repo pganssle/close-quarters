@@ -112,7 +112,23 @@ pub struct Scenery;
 #[derive(Component)]
 pub struct Pickup(usize);
 
+/// Shines from a gate that waits for the player.
+#[derive(Component)]
+pub struct GateLight;
+
+const GATE_COLOR: Color = Color::srgb(0.45, 1.0, 0.8);
+
 pub fn setup(mut commands: Commands) {
+    commands.spawn((
+        GateLight,
+        PointLight {
+            intensity: 0.0,
+            range: 16.0,
+            color: GATE_COLOR,
+            ..default()
+        },
+        Transform::default(),
+    ));
     commands.spawn((
         DirectionalLight {
             illuminance: 5_000.0,
@@ -135,6 +151,7 @@ pub fn rebuild(
     game: Res<Game>,
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
     kit: Res<Kit>,
     mut clear: ResMut<ClearColor>,
     mut ambient: ResMut<GlobalAmbientLight>,
@@ -221,6 +238,27 @@ pub fn rebuild(
         }
     }
 
+    for (i, gate) in game.map.gates.iter().enumerate() {
+        let at = tile_center(*gate);
+        // An open gate is a glowing frame, a shut one a dull slab.
+        let (size, y, color, glow) = if game.map.gate_open(i) {
+            let size = Vec3::new(TILE * 0.3, 0.15, TILE);
+            (size, WALL_HEIGHT - 0.1, GATE_COLOR, 6.0)
+        } else {
+            let size = Vec3::new(TILE + 0.04, WALL_HEIGHT * 0.9, TILE * 0.8);
+            (size, WALL_HEIGHT * 0.45, Color::srgb(0.16, 0.17, 0.2), 0.0)
+        };
+        commands.spawn((
+            Scenery,
+            Mesh3d(meshes.add(Cuboid::from_size(size))),
+            MeshMaterial3d(materials.add(StandardMaterial {
+                base_color: color,
+                emissive: color.to_linear() * glow,
+                ..default()
+            })),
+            Transform::from_xyz(at.x, y, at.y),
+        ));
+    }
     for (i, pickup) in game.map.pickups.iter().enumerate() {
         let (prop, scale) = match pickup.kind {
             PickupKind::Health => (&kit.medical, 0.9),
@@ -256,6 +294,20 @@ pub fn show_pickups(
             Visibility::Hidden
         };
     }
+}
+
+pub fn show_gate(
+    game: Res<Game>,
+    time: Res<Time>,
+    light: Single<(&mut PointLight, &mut Transform), With<GateLight>>,
+) {
+    let (mut light, mut transform) = light.into_inner();
+    let Some(at) = game.beacon() else {
+        light.intensity = 0.0;
+        return;
+    };
+    light.intensity = 300_000.0 * (1.0 + 0.35 * (time.elapsed_secs() * 2.8).sin());
+    transform.translation = Vec3::new(at.x, 1.7, at.y);
 }
 
 /// What a part of the map is made of. Indexes [`Kit::surfaces`].

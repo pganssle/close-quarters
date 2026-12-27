@@ -50,6 +50,7 @@ fn main() {
                 scenery::rebuild,
                 air::change,
                 scenery::show_pickups,
+                scenery::show_gate,
                 others::update,
                 avatar::update,
                 air::update,

@@ -10,7 +10,7 @@ use face::{Look, Mood, RANDOM, Situation, Stimulus, Threat};
 use sim::{
     ClientMsg, Event, Input, Map, PlayerId, PlayerView, ServerMsg, Snapshot, Stand, Weapon,
     bearing,
-    map::{Floor, PickupKind, TILE, Tile},
+    map::{Floor, PickupKind, TILE, Tile, tile_center},
     protocol,
 };
 use wasm_bindgen::JsValue;
@@ -22,6 +22,8 @@ const STRIDE: f32 = 1.5;
 const EARSHOT: f32 = 32.0;
 /// Seconds until an enemy fades from the radar.
 const RADAR_MEMORY: f32 = 2.0;
+/// Seconds between the sounds of a gate that waits for the player.
+const HUM_INTERVAL: f32 = 2.2;
 
 #[derive(Resource)]
 pub struct Game {
@@ -58,6 +60,11 @@ pub struct Game {
     strides: Vec<(PlayerId, Vec2, f32)>,
     /// Where enemies were last noticed, and how many seconds ago.
     spotted: Vec<(PlayerId, Vec2, f32)>,
+    /// In the tutorial, until the player first does something.
+    asleep: bool,
+    /// How far the player has turned the mouse while asleep.
+    stirred: f32,
+    since_hum: f32,
 }
 
 impl Default for Game {
@@ -83,6 +90,9 @@ impl Default for Game {
             since_hud: 0.0,
             strides: Vec::new(),
             spotted: Vec::new(),
+            asleep: false,
+            stirred: 0.0,
+            since_hum: 0.0,
         }
     }
 }
@@ -150,6 +160,65 @@ impl Game {
             })
     }
 
+    fn in_tutorial(&self) -> bool {
+        !self.map.gates.is_empty()
+    }
+
+    /// The gate that is waiting for the player to go through it.
+    pub fn beacon(&self) -> Option<Vec2> {
+        let open = (0..self.map.gates.len()).rfind(|i| self.map.gate_open(*i))?;
+        let gate = tile_center(self.map.gates[open]);
+        (self.snapshot.is_some() && self.pos.x < gate.x + 0.5).then_some(gate)
+    }
+
+    /// Where the avatar would like to go. The tutorial has no other way of
+    /// telling the player.
+    fn interest(&self) -> Option<Vec2> {
+        if !self.in_tutorial() {
+            return None;
+        }
+        let goal = self.beacon().map(|gate| gate + Vec2::X * TILE);
+        let goal = goal.or_else(|| {
+            self.opponents()
+                .filter(|p| p.alive())
+                .filter(|p| self.map.next_step(self.pos, p.pos).is_some())
+                .map(|p| p.pos)
+                .min_by(|a, b| a.distance(self.pos).total_cmp(&b.distance(self.pos)))
+        })?;
+        if self.map.can_see(self.pos, goal) {
+            return Some(goal);
+        }
+        self.map.next_step(self.pos, goal)
+    }
+
+    /// Whether this is the character with the player's own face.
+    fn is_double(&self, id: PlayerId) -> bool {
+        let look = |id| {
+            let players = self.snapshot.as_ref().map_or(&[][..], |s| &s.players);
+            players.iter().find(|p| p.id == id).map(|p| p.look)
+        };
+        self.in_tutorial() && id != self.me && look(id) == look(self.me)
+    }
+
+    /// Catches up with the gates the host has opened.
+    fn open_gates(&mut self, open: &[bool], quietly: bool) {
+        for (i, open) in open.iter().enumerate() {
+            if !open || i >= self.map.gates.len() || self.map.gate_open(i) {
+                continue;
+            }
+            self.map.open_gate(i);
+            self.map_version += 1;
+            if !quietly {
+                let at = tile_center(self.map.gates[i]);
+                self.sound_at("gate", at, 1.0);
+                self.mood.react(Stimulus::Noise {
+                    bearing: self.bearing(at),
+                    loudness: 0.5,
+                });
+            }
+        }
+    }
+
     pub fn situation(&self) -> Situation {
         let Some((own, snapshot)) = self.own_view().zip(self.snapshot.as_ref()) else {
             // Behind the menu, the avatar just waits.
@@ -168,7 +237,9 @@ impl Game {
             reloading: snapshot.own.reloading.is_some(),
             ducking: own.duck > 0.5,
             healing: own.healing,
+            asleep: self.asleep,
             threat: self.threat(),
+            interest: self.interest().map(|at| self.bearing(at)),
         }
     }
 
@@ -292,23 +363,34 @@ impl Game {
                     });
                 } else {
                     self.sound_from(victim, "yelp");
-                    if by == me {
+                    if by == me && self.is_double(victim) {
+                        shell::sound("hurt", 0.0, 0.0, 1.0);
+                        self.mood.react(Stimulus::Hurt {
+                            bearing: self.bearing(from),
+                            damage: damage / sim::MAX_HEALTH,
+                        });
+                    } else if by == me {
                         self.mood.react(Stimulus::Hit);
                     }
                 }
             }
             Event::Killed { victim, by, weapon } => {
-                shell::feed(
-                    self.name_of(by),
-                    weapon.spec().name,
-                    self.name_of(victim),
-                    victim == me || by == me,
-                );
+                let wordless = self.in_tutorial();
+                if !wordless {
+                    shell::feed(
+                        self.name_of(by),
+                        weapon.spec().name,
+                        self.name_of(victim),
+                        victim == me || by == me,
+                    );
+                }
                 self.sound_from(victim, "fall");
                 if victim == me {
                     self.mood.react(Stimulus::Died);
-                    shell::announce(&format!("{} got you", self.name_of(by)));
-                } else if by == me {
+                    if !wordless {
+                        shell::announce(&format!("{} got you", self.name_of(by)));
+                    }
+                } else if by == me && !self.is_double(victim) {
                     self.mood.react(Stimulus::Kill);
                     shell::sound("chuckle", 0.0, 0.0, 1.0);
                 }
@@ -317,6 +399,9 @@ impl Game {
                 self.sound_from(by, "pickup");
                 if by == me {
                     self.mood.react(Stimulus::Pickup);
+                    if self.in_tutorial() {
+                        return;
+                    }
                     let kind = self.map.pickups.get(index).map(|p| p.kind);
                     shell::announce(match kind {
                         Some(PickupKind::Health) => "Med pack",
@@ -354,6 +439,11 @@ impl Game {
                 if by == me {
                     self.mood.react(Stimulus::Healed);
                     shell::sound("sigh", 0.0, 0.0, 1.0);
+                }
+            }
+            Event::Finished { who } => {
+                if who == me {
+                    shell::finished();
                 }
             }
             Event::Spawned { who, yaw } => {
@@ -454,10 +544,16 @@ pub fn receive(
                     })
                     .collect();
                 shell::radar_map(game.map.size.x, &tiles);
+                game.asleep = game.in_tutorial();
+                game.stirred = 0.0;
             }
             Ok(ServerMsg::Snapshot(mut snapshot)) => {
                 let events = std::mem::take(&mut snapshot.events);
+                // What is already open on arrival did not just open.
+                let quietly = game.snapshot.is_none();
+                let gates = std::mem::take(&mut snapshot.gates);
                 game.snapshot = Some(snapshot);
+                game.open_gates(&gates, quietly);
                 for event in &events {
                     game.handle(event);
                     for mut other in &mut others {
@@ -471,6 +567,15 @@ pub fn receive(
     }
 
     let dt = time.delta_secs();
+    game.since_hum += dt;
+    if game.since_hum > HUM_INTERVAL && !game.asleep {
+        game.since_hum = 0.0;
+        if let Some((gate, way)) = game.beacon().zip(game.interest()) {
+            // Comes from the way there, not through the walls.
+            let way = (way - game.pos).normalize_or_zero();
+            game.sound_at("hum", game.pos + way * gate.distance(game.pos), 1.0);
+        }
+    }
     game.flash *= (-dt / 0.05).exp();
     game.shake *= (-dt / 0.35).exp();
     game.far_flash.1 *= (-dt / 0.06).exp();
@@ -529,6 +634,16 @@ pub fn radar(mut game: ResMut<Game>, time: Res<Time>) {
 pub fn send(mut game: ResMut<Game>, time: Res<Time>) {
     let controls = shell::take_controls();
     game.since_send += time.delta_secs();
+    if game.asleep {
+        game.stirred += controls.turn().abs();
+        let pressed = controls.x() != 0.0 || controls.y() != 0.0 || controls.fire();
+        // The mouse always moves a little after the click that started this.
+        if !pressed && game.stirred < 0.4 {
+            return;
+        }
+        game.asleep = false;
+        game.mood.react(Stimulus::Spawned);
+    }
     let alive = game.own_view().is_some_and(|p| p.alive());
     if alive {
         game.yaw = sim::wrap_angle(game.yaw + controls.turn());
@@ -612,6 +727,7 @@ pub fn report(mut game: ResMut<Game>, time: Res<Time>, mut frames: Local<u32>) {
         ("timeLeft", snapshot.time_left.into()),
         ("intermission", snapshot.intermission.into()),
         ("map", game.map.name.into()),
+        ("tutorial", game.in_tutorial().into()),
         ("weapons", weapons.into()),
         ("players", players.into()),
     ]));

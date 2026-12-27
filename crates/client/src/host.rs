@@ -18,6 +18,11 @@ impl Host {
         }))
     }
 
+    /// The tutorial, for one player.
+    pub fn tutorial(seed: u32) -> Self {
+        Self(sim::Host::tutorial(seed.into()))
+    }
+
     pub fn receive(&mut self, connection: u32, bytes: &[u8]) {
         self.0.receive(connection, bytes);
     }

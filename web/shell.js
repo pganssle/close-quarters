@@ -238,6 +238,22 @@ window.shell = (() => {
     }
   });
 
+  $("wake").addEventListener("click", () => {
+    sound.unlock();
+    $("problem").textContent = "";
+    net.host("tutorial");
+    capture();
+  });
+
+  /** The end of the tutorial. */
+  function finished() {
+    $("dark").classList.add("shut");
+    setTimeout(() => {
+      $("dark").classList.remove("shut");
+      if (net.running() === "tutorial") showMenu("");
+    }, 3000);
+  }
+
   function showMenu(problem) {
     net.stop();
     if (document.pointerLockElement) document.exitPointerLock();
@@ -253,6 +269,8 @@ window.shell = (() => {
   function prepareMenu() {
     $("match-options").hidden = invited !== null;
     $("paste-invite").hidden = invited !== null;
+    $("wake").hidden = invited !== null;
+    $("wake").disabled = Host === null;
     $("reply-link").hidden = true;
     $("join").disabled = Host === null || invited !== null;
     $("join").textContent = Host === null ? "Loading…" : "Start a game";
@@ -470,6 +488,7 @@ window.shell = (() => {
     /** How to reach the match, wherever it runs: {send, stop}. */
     let link = null;
     let hosting = null;
+    let running = null;
 
     function deliver(bytes) {
       inbox.push(bytes);
@@ -487,9 +506,7 @@ window.shell = (() => {
       showControls();
     }
 
-    /** Runs a match in this tab. */
-    function host({ map, players, minutes }) {
-      const match = new Host(map, players, minutes, randomSeed());
+    function invitePlayers(match) {
       hosting = new Hosting({
         invite: (text) => ($("invite-link").value = linkTo(text)),
         opened() {},
@@ -497,6 +514,17 @@ window.shell = (() => {
         closed: (id) => match.disconnect(id),
       });
       hosting.invite().catch((error) => ($("invite-status").textContent = error.message));
+    }
+
+    /** Runs a match in this tab: "tutorial", or one that others can join. */
+    function host(kind) {
+      running = kind;
+      const alone = kind === "tutorial";
+      const match = alone
+        ? Host.tutorial(randomSeed())
+        : new Host(kind.map, kind.players, kind.minutes, randomSeed());
+      if (!alone) invitePlayers(match);
+
 
       // Browsers slow down timers of tabs in the background, but not those of
       // workers. The match must not stop while the host sends out invites.
@@ -517,7 +545,7 @@ window.shell = (() => {
         send: (bytes) => match.receive(SELF, bytes.slice()),
         stop() {
           metronome.terminate();
-          hosting.stop();
+          hosting?.stop();
           hosting = null;
         },
       };
@@ -552,9 +580,11 @@ window.shell = (() => {
       join,
       accept,
       hosting: () => hosting !== null,
+      running: () => running,
       stop() {
         const old = link;
         link = null;
+        running = null;
         old?.stop();
       },
       send: (bytes) => link?.send(bytes),
@@ -584,6 +614,7 @@ window.shell = (() => {
     $("hud").hidden = false;
     camera.update(state, $("name").value);
     sound.place(state.map);
+    $("hud").classList.toggle("tutorial", state.tutorial);
     $("hud").classList.toggle("low", state.health < 35);
     const seconds = Math.max(0, Math.ceil(state.timeLeft));
     text("time", `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`);
@@ -666,7 +697,7 @@ window.shell = (() => {
 
   function showScores() {
     const over = latest?.intermission ?? false;
-    const show = playing() && latest !== null && (over || held.has("Tab"));
+    const show = playing() && latest !== null && (over || (held.has("Tab") && !latest.tutorial));
     $("scores").hidden = !show;
     if (!show) return;
     const winner = latest.players[0];
@@ -839,6 +870,16 @@ window.shell = (() => {
           voice(to, 0.25 + i * 0.13, 0.45, 0.09, vary(165 - i * 12), 120, [600, 1000]);
         }
       },
+      gate(to) {
+        hiss(to, 0, 0.8, 0.9, "lowpass", 240, 120);
+        for (const [i, note] of [294, 440, 587].entries()) {
+          tone(to, 0.25 + i * 0.16, 0.5, 1.4, "sine", note, note, 0.02);
+        }
+      },
+      hum(to) {
+        tone(to, 0, 0.55, 0.9, "sine", 294, 294, 0.5);
+        tone(to, 0, 0.3, 0.9, "sine", 441, 441, 0.5);
+      },
       pickup(to) {
         tone(to, 0, 0.25, 0.09, "square", 520);
         tone(to, 0.08, 0.25, 0.14, "square", 780);
@@ -906,6 +947,7 @@ window.shell = (() => {
     send: net.send,
     receive: net.receive,
     refused: showMenu,
+    finished,
     hud,
     feed,
     announce,

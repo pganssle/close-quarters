@@ -49,6 +49,9 @@ extern "C" {
     pub fn receive() -> Option<Vec<u8>>;
     #[wasm_bindgen(js_namespace = shell)]
     pub fn refused(reason: &str);
+    /// The player has reached the end of the tutorial.
+    #[wasm_bindgen(js_namespace = shell)]
+    pub fn finished();
 
     #[wasm_bindgen(js_namespace = shell)]
     pub fn hud(state: &JsValue);
