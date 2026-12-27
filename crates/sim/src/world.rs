@@ -740,10 +740,15 @@ fn ray_hit(from: Vec2, dir: Vec2, at: Vec2) -> Option<f32> {
     (along > 0.0 && inside > 0.0).then(|| (along - inside.sqrt()).max(0.0))
 }
 
-/// Whether someone at `from` facing `yaw` would hit a player at `at` with a
-/// perfectly accurate shot.
-pub fn on_target(map: &Map, from: &Stand, yaw: f32, at: &Stand) -> bool {
-    ray_hit(from.pos, forward(yaw), at.pos).is_some() && map.sees(from, at)
+/// Whether someone at `from` facing `yaw` would hit a player at `at`, if the
+/// weapon were perfectly accurate.
+pub fn on_target(map: &Map, from: &Stand, yaw: f32, at: &Stand, weapon: Weapon) -> bool {
+    let aimed = if weapon == Weapon::Knife {
+        bearing(from.pos, yaw, at.pos).abs() < KNIFE_ARC / 2.0
+    } else {
+        ray_hit(from.pos, forward(yaw), at.pos).is_some()
+    };
+    aimed && at.pos.distance(from.pos) < weapon.spec().range && map.sees(from, at)
 }
 
 /// Where a player's eyes are, in 3D.
@@ -913,6 +918,20 @@ mod tests {
     }
 
     #[test]
+    fn being_on_target_depends_on_the_reach_of_the_weapon() {
+        let map = Map::load(0);
+        let at = |distance: f32| Stand {
+            pos: tile_center(IVec2::new(1, 1)) + Vec2::X * distance,
+            ..Stand::default()
+        };
+        let east = crate::yaw_towards(Vec2::X);
+        let check = |distance, weapon| on_target(&map, &at(0.0), east, &at(distance), weapon);
+        assert!(check(8.0, Weapon::Pistol) && !check(8.0, Weapon::Knife));
+        assert!(check(1.2, Weapon::Knife));
+        assert!(!check(25.0, Weapon::Shotgun));
+    }
+
+    #[test]
     fn dying_scores_and_respawns() {
         let (mut w, a, b) = duel();
         w.players[1].health = 1.0;
@@ -1016,7 +1035,7 @@ mod tests {
         let (mut w, a, b) = behind_a_crate();
         let east = crate::yaw_towards(Vec2::X);
         let (from, to) = (w.players[0].stand(), w.players[1].stand());
-        assert!(on_target(&w.map, &from, east, &to));
+        assert!(on_target(&w.map, &from, east, &to, Weapon::Pistol));
         let duck = Input {
             yaw: -east,
             duck: true,
@@ -1025,7 +1044,7 @@ mod tests {
         hold(&mut w, b, duck, 0.5);
         let to = w.players[1].stand();
         assert_eq!(to.duck, 1.0);
-        assert!(!on_target(&w.map, &from, east, &to));
+        assert!(!on_target(&w.map, &from, east, &to, Weapon::Pistol));
         assert!(!w.map.sees(&to, &from), "cover works both ways");
         w.set_input(a, fire(east));
         w.set_input(b, duck);

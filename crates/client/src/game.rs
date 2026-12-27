@@ -129,6 +129,7 @@ impl Game {
 
     /// The enemy the avatar's eyes are on.
     fn threat(&self) -> Option<Threat> {
+        let weapon = self.own_view()?.weapon;
         let seen = |p: &&PlayerView| p.alive() && self.sees(p);
         // Prefer whoever is closest to the line of fire: that is who the
         // player is trying to aim at. Distance decides between equals.
@@ -139,7 +140,13 @@ impl Game {
             .map(|p| Threat {
                 bearing: self.bearing(p.pos),
                 distance: p.pos.distance(self.pos),
-                on_target: sim::world::on_target(&self.map, &self.stand(), self.yaw, &p.stand()),
+                on_target: sim::world::on_target(
+                    &self.map,
+                    &self.stand(),
+                    self.yaw,
+                    &p.stand(),
+                    weapon,
+                ),
             })
     }
 
