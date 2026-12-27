@@ -1,0 +1,189 @@
+//! Messages between players and the host, encoded with postcard.
+
+use crate::weapon::{Slot, Weapon};
+use glam::Vec2;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+
+/// Bumped whenever a message changes shape, so that two browsers holding
+/// different versions of the page find out instead of misreading bytes.
+pub const VERSION: u16 = 1;
+
+pub const MAX_NAME_CHARS: usize = 16;
+
+pub type PlayerId = u16;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Input {
+    /// Sideways (x, right positive) and forward (y) movement, each -1..1.
+    pub walk: Vec2,
+    pub yaw: f32,
+    pub sprint: bool,
+    pub fire: bool,
+    pub reload: bool,
+    pub select: Option<Weapon>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum ClientMsg {
+    Join {
+        version: u16,
+        name: String,
+        /// Seeds the avatar's looks.
+        look: u32,
+    },
+    Input(Input),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum ServerMsg {
+    Welcome {
+        you: PlayerId,
+    },
+    /// The host cannot accept this client. The text is shown to the player.
+    Refused(String),
+    /// A match has started. Also sent straight after `Welcome`.
+    MatchStarted {
+        map: usize,
+    },
+    Snapshot(Snapshot),
+}
+
+/// Everything a client needs to draw one moment. Sent whole every time: with a
+/// dozen players on a LAN, deltas would only add ways to get out of sync.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Snapshot {
+    /// Seconds until the match (or the intermission) ends.
+    pub time_left: f32,
+    pub intermission: bool,
+    pub players: Vec<PlayerView>,
+    /// Which of the map's pickups are currently there.
+    pub pickups: Vec<bool>,
+    /// What happened since the previous snapshot.
+    pub events: Vec<Event>,
+    /// Details only the receiving player gets.
+    pub own: Own,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Own {
+    pub slots: [Slot; 4],
+    /// Progress of the current reload, 0..1.
+    pub reloading: Option<f32>,
+    /// Seconds until respawn, when dead.
+    pub respawn: Option<f32>,
+    pub sprint: f32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PlayerView {
+    pub id: PlayerId,
+    pub name: String,
+    pub look: u32,
+    pub bot: bool,
+    pub pos: Vec2,
+    pub yaw: f32,
+    pub health: f32,
+    pub weapon: Weapon,
+    pub kills: u16,
+    pub deaths: u16,
+}
+
+impl PlayerView {
+    pub fn alive(&self) -> bool {
+        self.health > 0.0
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Event {
+    Shot {
+        by: PlayerId,
+        weapon: Weapon,
+        from: Vec2,
+        /// Where each pellet stopped.
+        ends: Vec<Vec2>,
+    },
+    /// Trigger pulled on an empty magazine with nothing left to load.
+    DryFire {
+        by: PlayerId,
+    },
+    Reload {
+        by: PlayerId,
+    },
+    Hurt {
+        victim: PlayerId,
+        by: PlayerId,
+        damage: f32,
+        /// Where the attacker stood.
+        from: Vec2,
+    },
+    Killed {
+        victim: PlayerId,
+        by: PlayerId,
+        weapon: Weapon,
+    },
+    Pickup {
+        by: PlayerId,
+        index: usize,
+    },
+    /// Walked into something hard enough to notice.
+    Bump {
+        by: PlayerId,
+    },
+    /// The client owns its yaw, so it has to adopt this one.
+    Spawned {
+        who: PlayerId,
+        yaw: f32,
+    },
+}
+
+pub fn encode<T: Serialize>(msg: &T) -> Vec<u8> {
+    postcard::to_stdvec(msg).expect("protocol messages contain only encodable types")
+}
+
+pub fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, postcard::Error> {
+    postcard::from_bytes(bytes)
+}
+
+/// Makes a player-supplied name safe to show: no control characters, no
+/// surrounding space, bounded length, never empty.
+pub fn clean_name(name: &str) -> String {
+    let cleaned: String = name.chars().filter(|c| !c.is_control()).collect();
+    let cleaned: String = cleaned.trim().chars().take(MAX_NAME_CHARS).collect();
+    if cleaned.is_empty() {
+        "Nobody".to_owned()
+    } else {
+        cleaned
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn messages_round_trip() {
+        let msg = ClientMsg::Input(Input {
+            walk: Vec2::new(-1.0, 0.5),
+            yaw: 1.25,
+            sprint: true,
+            fire: false,
+            reload: true,
+            select: Some(Weapon::Rifle),
+        });
+        assert_eq!(decode::<ClientMsg>(&encode(&msg)).unwrap(), msg);
+    }
+
+    #[test]
+    fn garbage_is_an_error_rather_than_a_panic() {
+        assert!(decode::<ClientMsg>(&[0xff; 7]).is_err());
+        assert!(decode::<ClientMsg>(&[]).is_err());
+    }
+
+    #[test]
+    fn names_are_cleaned() {
+        assert_eq!(clean_name("  Ann\n "), "Ann");
+        assert_eq!(clean_name("\t \u{7}"), "Nobody");
+        assert_eq!(clean_name(&"é".repeat(40)).chars().count(), MAX_NAME_CHARS);
+    }
+}

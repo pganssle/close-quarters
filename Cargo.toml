@@ -1,0 +1,32 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+sim = { path = "crates/sim" }
+face = { path = "crates/face" }
+glam = { version = "0.33", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+postcard = { version = "1", features = ["use-std"] }
+
+# The client is downloaded by every player, so optimise it for size.
+[profile.wasm-release]
+inherits = "release"
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"
+
+# For ./build.sh --dev: links in seconds, still fast enough to play.
+[profile.wasm-dev]
+inherits = "dev"
+opt-level = 1
+debug = false
+
+[profile.wasm-dev.package."*"]
+opt-level = 2

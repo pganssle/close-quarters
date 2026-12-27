@@ -1,0 +1,990 @@
+use crate::{
+    EYE_HEIGHT, Input, MAX_HEALTH, Map, PLAYER_RADIUS, PlayerId, PlayerView, Snapshot, bearing,
+    bot::{Brain, Senses},
+    forward,
+    map::PickupKind,
+    protocol::{Event, Own, clean_name},
+    right,
+    rng::Rng,
+    weapon::{Slot, Weapon},
+};
+use glam::Vec2;
+
+const WALK_SPEED: f32 = 3.6;
+const SPRINT_FACTOR: f32 = 1.6;
+/// Seconds of sprinting in a full tank, and seconds to refill it.
+const SPRINT_DRAIN: f32 = 4.0;
+const SPRINT_REFILL: f32 = 6.0;
+const RESPAWN_DELAY: f32 = 4.0;
+const PICKUP_DELAY: f32 = 15.0;
+const PICKUP_REACH: f32 = 1.0;
+/// Targets are a little wider than bodies. Everyone is shooting blind.
+const HIT_RADIUS: f32 = 0.5;
+const KNIFE_ARC: f32 = 1.2;
+const HEALTH_PACK: f32 = 50.0;
+const INTERMISSION: f32 = 10.0;
+/// Seconds after which a silent client's last input no longer counts. Browsers
+/// stop running a page in a background tab, possibly with a key held down.
+const INPUT_LIFETIME: f32 = 0.5;
+
+const BOT_NAMES: [&str; 12] = [
+    "Squinty", "Grimace", "Dimples", "Jowls", "Brow", "Scowl", "Smirk", "Wink", "Freckles", "Pout",
+    "Sneer", "Chins",
+];
+
+#[derive(Clone, Copy, Debug)]
+pub struct Config {
+    /// Bots fill the match up to this many players and leave as humans join.
+    pub fill_to: usize,
+    pub match_seconds: f32,
+    pub first_map: usize,
+    pub seed: u64,
+}
+
+#[derive(Clone, Debug)]
+struct Player {
+    id: PlayerId,
+    name: String,
+    look: u32,
+    brain: Option<Brain>,
+    input: Input,
+    input_age: f32,
+    /// Presses that arrived since the last step. Kept apart from `input` so
+    /// that a click shorter than a step still counts.
+    clicked: bool,
+    reload_pressed: bool,
+    pos: Vec2,
+    yaw: f32,
+    health: f32,
+    weapon: Weapon,
+    slots: [Slot; 4],
+    cooldown: f32,
+    reload_left: Option<f32>,
+    sprint: f32,
+    /// Set when the tank runs dry; sprinting needs a breather after that.
+    winded: bool,
+    respawn: f32,
+    bump_cooldown: f32,
+    noise: Option<Vec2>,
+    kills: u16,
+    deaths: u16,
+}
+
+impl Player {
+    fn alive(&self) -> bool {
+        self.health > 0.0
+    }
+
+    fn slot(&mut self) -> &mut Slot {
+        &mut self.slots[self.weapon.index()]
+    }
+
+    fn equip_basics(&mut self) {
+        self.slots = [Slot::default(); 4];
+        self.slots[Weapon::Knife.index()].owned = true;
+        self.slots[Weapon::Pistol.index()] = Slot {
+            owned: true,
+            loaded: Weapon::Pistol.spec().magazine,
+            reserve: 36,
+        };
+        self.weapon = Weapon::Pistol;
+        self.cooldown = 0.0;
+        self.reload_left = None;
+        self.sprint = 1.0;
+        self.winded = false;
+    }
+}
+
+pub struct World {
+    config: Config,
+    map_index: usize,
+    match_number: u32,
+    map: Map,
+    players: Vec<Player>,
+    next_id: PlayerId,
+    /// Seconds until each pickup is back; zero when it is there.
+    pickups: Vec<f32>,
+    time_left: f32,
+    intermission: bool,
+    events: Vec<Event>,
+    rng: Rng,
+}
+
+impl World {
+    pub fn new(config: Config) -> Self {
+        let map = Map::load(config.first_map);
+        let mut world = Self {
+            config,
+            map_index: config.first_map % Map::COUNT,
+            match_number: 0,
+            pickups: vec![0.0; map.pickups.len()],
+            map,
+            players: Vec::new(),
+            next_id: 1,
+            time_left: config.match_seconds,
+            intermission: false,
+            events: Vec::new(),
+            rng: Rng::new(config.seed),
+        };
+        world.balance_bots();
+        world
+    }
+
+    pub fn map_index(&self) -> usize {
+        self.map_index
+    }
+
+    /// Goes up each time a new match starts.
+    pub fn match_number(&self) -> u32 {
+        self.match_number
+    }
+
+    pub fn join(&mut self, name: &str, look: u32) -> PlayerId {
+        let id = self.add(clean_name(name), look, None);
+        self.balance_bots();
+        id
+    }
+
+    pub fn leave(&mut self, id: PlayerId) {
+        self.players.retain(|p| p.id != id);
+        self.balance_bots();
+    }
+
+    pub fn set_input(&mut self, id: PlayerId, input: Input) {
+        let Some(p) = self.players.iter_mut().find(|p| p.id == id) else {
+            return;
+        };
+        // One NaN from a client would spread to everyone's positions.
+        if !input.yaw.is_finite() || !input.walk.is_finite() {
+            return;
+        }
+        p.clicked |= input.fire && !p.input.fire;
+        p.reload_pressed |= input.reload;
+        let select = input.select.or(p.input.select);
+        p.input = Input { select, ..input };
+        p.input_age = 0.0;
+    }
+
+    pub fn step(&mut self, dt: f32) {
+        self.time_left -= dt;
+        if self.time_left <= 0.0 {
+            if self.intermission {
+                self.start_match();
+            } else {
+                self.intermission = true;
+                self.time_left = INTERMISSION;
+            }
+        }
+        for left in &mut self.pickups {
+            *left = (*left - dt).max(0.0);
+        }
+        if self.intermission {
+            return;
+        }
+        self.think(dt);
+        for p in self.players.iter_mut().filter(|p| p.brain.is_none()) {
+            p.input_age += dt;
+            if p.input_age > INPUT_LIFETIME {
+                p.input = Input {
+                    yaw: p.yaw,
+                    ..Input::default()
+                };
+            }
+        }
+        for i in 0..self.players.len() {
+            if self.players[i].alive() {
+                self.walk(i, dt);
+                self.handle_weapon(i, dt);
+                self.collect(i);
+            } else {
+                self.players[i].respawn -= dt;
+                if self.players[i].respawn <= 0.0 {
+                    self.spawn(i);
+                }
+            }
+            let p = &mut self.players[i];
+            p.clicked = false;
+            p.reload_pressed = false;
+            p.input.select = None;
+        }
+    }
+
+    /// Removes and returns everything that happened since the last call.
+    pub fn take_events(&mut self) -> Vec<Event> {
+        std::mem::take(&mut self.events)
+    }
+
+    /// The state as shown to one player, or `None` if they have left.
+    pub fn snapshot(&self, id: PlayerId, events: &[Event]) -> Option<Snapshot> {
+        let own = self.players.iter().find(|p| p.id == id)?;
+        Some(Snapshot {
+            time_left: self.time_left,
+            intermission: self.intermission,
+            players: self
+                .players
+                .iter()
+                .map(|p| PlayerView {
+                    id: p.id,
+                    name: p.name.clone(),
+                    look: p.look,
+                    bot: p.brain.is_some(),
+                    pos: p.pos,
+                    yaw: p.yaw,
+                    health: p.health,
+                    weapon: p.weapon,
+                    kills: p.kills,
+                    deaths: p.deaths,
+                })
+                .collect(),
+            pickups: self.pickups.iter().map(|left| *left == 0.0).collect(),
+            events: events.to_vec(),
+            own: Own {
+                slots: own.slots,
+                reloading: own
+                    .reload_left
+                    .map(|left| 1.0 - left / own.weapon.spec().reload),
+                respawn: (!own.alive()).then_some(own.respawn.max(0.0)),
+                sprint: own.sprint,
+            },
+        })
+    }
+
+    fn add(&mut self, name: String, look: u32, brain: Option<Brain>) -> PlayerId {
+        let id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1).max(1);
+        self.players.push(Player {
+            id,
+            name,
+            look,
+            brain,
+            input: Input::default(),
+            input_age: 0.0,
+            clicked: false,
+            reload_pressed: false,
+            pos: Vec2::ZERO,
+            yaw: 0.0,
+            health: 0.0,
+            weapon: Weapon::Pistol,
+            slots: [Slot::default(); 4],
+            cooldown: 0.0,
+            reload_left: None,
+            sprint: 1.0,
+            winded: false,
+            respawn: 0.0,
+            bump_cooldown: 0.0,
+            noise: None,
+            kills: 0,
+            deaths: 0,
+        });
+        self.spawn(self.players.len() - 1);
+        id
+    }
+
+    fn balance_bots(&mut self) {
+        while self.players.len() > self.config.fill_to {
+            let Some(bot) = self.players.iter().rposition(|p| p.brain.is_some()) else {
+                return;
+            };
+            self.players.remove(bot);
+        }
+        while self.players.len() < self.config.fill_to {
+            let taken = |name: &str| self.players.iter().any(|p| p.name == name);
+            let free: Vec<&str> = BOT_NAMES.into_iter().filter(|n| !taken(n)).collect();
+            let name = if free.is_empty() {
+                format!("Extra {}", self.next_id)
+            } else {
+                free[self.rng.below(free.len())].to_owned()
+            };
+            let look = self.rng.next_u32();
+            self.add(name, look, Some(Brain::default()));
+        }
+    }
+
+    fn start_match(&mut self) {
+        self.map_index = (self.map_index + 1) % Map::COUNT;
+        self.match_number += 1;
+        self.map = Map::load(self.map_index);
+        self.pickups = vec![0.0; self.map.pickups.len()];
+        self.intermission = false;
+        self.time_left = self.config.match_seconds;
+        self.events.clear();
+        for p in &mut self.players {
+            p.health = 0.0;
+            p.kills = 0;
+            p.deaths = 0;
+            p.brain = p.brain.is_some().then(Brain::default);
+        }
+        for i in 0..self.players.len() {
+            self.spawn(i);
+        }
+    }
+
+    /// Puts a player at the spawn point furthest from any living opponent.
+    fn spawn(&mut self, i: usize) {
+        let danger = |spawn: &Vec2| {
+            self.players
+                .iter()
+                .filter(|p| p.alive())
+                .map(|p| p.pos.distance(*spawn))
+                .fold(f32::INFINITY, f32::min)
+        };
+        let offset = self.rng.clone().below(self.map.spawns.len());
+        let mut candidates = self.map.spawns.clone();
+        candidates.rotate_left(offset);
+        let pos = candidates
+            .into_iter()
+            .max_by(|a, b| danger(a).total_cmp(&danger(b)))
+            .expect("every map has spawn points");
+        self.rng.next_u32();
+
+        let center = self.map.size.as_vec2() * crate::map::TILE / 2.0;
+        let p = &mut self.players[i];
+        p.pos = pos;
+        p.yaw = crate::yaw_towards(center - pos);
+        p.input.yaw = p.yaw;
+        p.health = MAX_HEALTH;
+        p.noise = None;
+        p.equip_basics();
+        self.events.push(Event::Spawned {
+            who: p.id,
+            yaw: p.yaw,
+        });
+    }
+
+    fn think(&mut self, dt: f32) {
+        let everyone: Vec<(PlayerId, Vec2)> = self
+            .players
+            .iter()
+            .filter(|p| p.alive())
+            .map(|p| (p.id, p.pos))
+            .collect();
+        let there: Vec<bool> = self.pickups.iter().map(|left| *left == 0.0).collect();
+        for p in &mut self.players {
+            if !p.alive() {
+                continue;
+            }
+            let Some(brain) = &mut p.brain else {
+                continue;
+            };
+            let enemies: Vec<(PlayerId, Vec2)> = everyone
+                .iter()
+                .copied()
+                .filter(|(id, _)| *id != p.id)
+                .collect();
+            let senses = Senses {
+                map: &self.map,
+                pickups: &there,
+                pos: p.pos,
+                yaw: p.yaw,
+                health: p.health,
+                weapon: p.weapon,
+                slots: &p.slots,
+                enemies: &enemies,
+                noise: p.noise.take(),
+            };
+            let input = brain.think(&senses, &mut self.rng, dt);
+            p.clicked = input.fire && !p.input.fire;
+            p.reload_pressed = input.reload;
+            p.input = input;
+        }
+    }
+
+    fn walk(&mut self, i: usize, dt: f32) {
+        let p = &mut self.players[i];
+        p.yaw = crate::wrap_angle(p.input.yaw);
+        let walk = p.input.walk.clamp_length_max(1.0);
+        let moving = walk.length() > 0.1;
+
+        let sprinting = p.input.sprint && moving && walk.y > 0.0 && !p.winded && p.sprint > 0.0;
+        if sprinting {
+            p.sprint = (p.sprint - dt / SPRINT_DRAIN).max(0.0);
+            p.winded = p.sprint == 0.0;
+        } else {
+            p.sprint = (p.sprint + dt / SPRINT_REFILL).min(1.0);
+            p.winded &= p.sprint < 0.35;
+        }
+        let speed = WALK_SPEED
+            * if sprinting { SPRINT_FACTOR } else { 1.0 }
+            * self.map.floor_at(p.pos).speed_factor();
+        let step = (right(p.yaw) * walk.x + forward(p.yaw) * walk.y) * speed * dt;
+        let (pos, blocked) = self.map.slide(p.pos, step);
+        p.pos = pos;
+        p.bump_cooldown = (p.bump_cooldown - dt).max(0.0);
+        if moving && blocked > 0.6 {
+            if p.bump_cooldown == 0.0 {
+                self.events.push(Event::Bump { by: p.id });
+            }
+            // Only leaving the wall re-arms this, so leaning on it is quiet.
+            p.bump_cooldown = 0.4;
+        }
+
+        let (id, mut pos) = (p.id, p.pos);
+        for other in self.players.iter().filter(|o| o.alive() && o.id != id) {
+            let away = pos - other.pos;
+            let gap = away.length();
+            if gap < PLAYER_RADIUS * 2.0 && gap > 1e-4 {
+                pos = self
+                    .map
+                    .slide(pos, away / gap * (PLAYER_RADIUS * 2.0 - gap))
+                    .0;
+            }
+        }
+        self.players[i].pos = pos;
+    }
+
+    fn handle_weapon(&mut self, i: usize, dt: f32) {
+        let p = &mut self.players[i];
+        p.cooldown = (p.cooldown - dt).max(0.0);
+        if let Some(choice) = p.input.select
+            && choice != p.weapon
+            && p.slots[choice.index()].owned
+        {
+            p.weapon = choice;
+            p.reload_left = None;
+            p.cooldown = p.cooldown.max(0.3);
+        }
+
+        let spec = p.weapon.spec();
+        if let Some(left) = p.reload_left {
+            if left > dt {
+                p.reload_left = Some(left - dt);
+                return;
+            }
+            p.reload_left = None;
+            let slot = p.slot();
+            let moved = (spec.magazine - slot.loaded).min(slot.reserve);
+            slot.loaded += moved;
+            slot.reserve -= moved;
+        }
+
+        let slot = *p.slot();
+        let can_reload = slot.loaded < spec.magazine && slot.reserve > 0;
+        let triggered = p.clicked || (spec.automatic && p.input.fire);
+        let empty = spec.magazine > 0 && slot.loaded == 0;
+        if can_reload && (p.reload_pressed || (triggered && empty)) {
+            p.reload_left = Some(spec.reload);
+            self.events.push(Event::Reload { by: p.id });
+        } else if triggered && p.cooldown == 0.0 {
+            p.cooldown = spec.interval;
+            if empty {
+                self.events.push(Event::DryFire { by: p.id });
+                return;
+            }
+            if spec.magazine > 0 {
+                p.slot().loaded -= 1;
+            }
+            self.shoot(i);
+        }
+    }
+
+    fn shoot(&mut self, i: usize) {
+        let shooter = &self.players[i];
+        let (by, weapon, from, yaw) = (shooter.id, shooter.weapon, shooter.pos, shooter.yaw);
+        let spec = weapon.spec();
+        let mut damage = vec![0.0; self.players.len()];
+        let mut ends = Vec::with_capacity(spec.pellets as usize);
+        if weapon == Weapon::Knife {
+            let victim = self
+                .targets(i)
+                .filter(|(_, at)| {
+                    at.distance(from) < spec.range
+                        && bearing(from, yaw, *at).abs() < KNIFE_ARC / 2.0
+                        && self.map.can_see(from, *at)
+                })
+                .min_by(|a, b| a.1.distance(from).total_cmp(&b.1.distance(from)));
+            if let Some((victim, at)) = victim {
+                damage[victim] = spec.damage;
+                ends.push(at);
+            }
+        } else {
+            for _ in 0..spec.pellets {
+                let dir = forward(yaw + self.rng.signed() * spec.spread);
+                let wall = self.map.raycast(from, dir, spec.range);
+                let hit = self
+                    .targets(i)
+                    .filter_map(|(victim, at)| Some((victim, ray_hit(from, dir, at)?)))
+                    .filter(|(_, t)| *t < wall)
+                    .min_by(|a, b| a.1.total_cmp(&b.1));
+                if let Some((victim, _)) = hit {
+                    damage[victim] += spec.damage;
+                }
+                ends.push(from + dir * hit.map_or(wall, |(_, t)| t));
+            }
+        }
+        self.events.push(Event::Shot {
+            by,
+            weapon,
+            from,
+            ends,
+        });
+        for p in &mut self.players {
+            if p.id != by && p.pos.distance(from) < spec.loudness {
+                p.noise = Some(from);
+            }
+        }
+        for (victim, damage) in damage.into_iter().enumerate() {
+            if damage > 0.0 {
+                self.hurt(victim, i, damage, weapon);
+            }
+        }
+    }
+
+    /// Indices and positions of everyone `i` could hit.
+    fn targets(&self, i: usize) -> impl Iterator<Item = (usize, Vec2)> {
+        self.players
+            .iter()
+            .enumerate()
+            .filter(move |(j, p)| *j != i && p.alive())
+            .map(|(j, p)| (j, p.pos))
+    }
+
+    fn hurt(&mut self, victim: usize, attacker: usize, damage: f32, weapon: Weapon) {
+        let (by, from) = (self.players[attacker].id, self.players[attacker].pos);
+        let p = &mut self.players[victim];
+        p.health = (p.health - damage).max(0.0);
+        let id = p.id;
+        self.events.push(Event::Hurt {
+            victim: id,
+            by,
+            damage,
+            from,
+        });
+        if p.health == 0.0 {
+            p.deaths += 1;
+            p.respawn = RESPAWN_DELAY;
+            p.reload_left = None;
+            self.players[attacker].kills += 1;
+            self.events.push(Event::Killed {
+                victim: id,
+                by,
+                weapon,
+            });
+        }
+    }
+
+    fn collect(&mut self, i: usize) {
+        for (index, pickup) in self.map.pickups.iter().enumerate() {
+            let p = &mut self.players[i];
+            if self.pickups[index] > 0.0 || p.pos.distance(pickup.pos) > PICKUP_REACH {
+                continue;
+            }
+            let taken = match pickup.kind {
+                PickupKind::Health => {
+                    let hurt = p.health < MAX_HEALTH;
+                    p.health = (p.health + HEALTH_PACK).min(MAX_HEALTH);
+                    hurt
+                }
+                PickupKind::Ammo => {
+                    let mut any = false;
+                    for weapon in Weapon::ALL {
+                        any |= top_up(&mut p.slots[weapon.index()], weapon);
+                    }
+                    any
+                }
+                PickupKind::Gun(gun) => {
+                    let slot = &mut p.slots[gun.index()];
+                    if slot.owned {
+                        top_up(slot, gun)
+                    } else {
+                        *slot = Slot {
+                            owned: true,
+                            loaded: gun.spec().magazine,
+                            reserve: gun.spec().magazine,
+                        };
+                        p.weapon = gun;
+                        p.reload_left = None;
+                        true
+                    }
+                }
+            };
+            if taken {
+                self.pickups[index] = PICKUP_DELAY;
+                self.events.push(Event::Pickup { by: p.id, index });
+            }
+        }
+    }
+}
+
+/// Adds two magazines to an owned weapon. Returns whether any fitted.
+fn top_up(slot: &mut Slot, weapon: Weapon) -> bool {
+    let spec = weapon.spec();
+    if !slot.owned || slot.reserve >= spec.max_reserve {
+        return false;
+    }
+    slot.reserve = (slot.reserve + spec.magazine * 2).min(spec.max_reserve);
+    true
+}
+
+/// Distance along a ray at which it enters a player standing at `at`.
+fn ray_hit(from: Vec2, dir: Vec2, at: Vec2) -> Option<f32> {
+    let to = at - from;
+    let along = to.dot(dir);
+    let miss = (to - dir * along).length_squared();
+    let inside = HIT_RADIUS * HIT_RADIUS - miss;
+    (along > 0.0 && inside > 0.0).then(|| (along - inside.sqrt()).max(0.0))
+}
+
+/// Whether someone at `from` facing `yaw` would hit a player at `at` with a
+/// perfectly accurate shot.
+pub fn on_target(map: &Map, from: Vec2, yaw: f32, at: Vec2) -> bool {
+    ray_hit(from, forward(yaw), at).is_some() && map.can_see(from, at)
+}
+
+/// Where a player's eyes are, in 3D.
+pub fn eye(pos: Vec2) -> glam::Vec3 {
+    glam::Vec3::new(pos.x, EYE_HEIGHT, pos.y)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::map::tile_center;
+    use glam::IVec2;
+
+    const DT: f32 = 1.0 / 60.0;
+
+    fn world(fill_to: usize) -> World {
+        World::new(Config {
+            fill_to,
+            match_seconds: 300.0,
+            first_map: 0,
+            seed: 7,
+        })
+    }
+
+    /// Two humans on the open top row of the warehouse, five tiles apart, the
+    /// first one facing the second.
+    fn duel() -> (World, PlayerId, PlayerId) {
+        let mut w = world(0);
+        let (a, b) = (w.join("a", 1), w.join("b", 2));
+        w.players[0].pos = tile_center(IVec2::new(1, 1));
+        w.players[1].pos = tile_center(IVec2::new(5, 1));
+        w.set_input(
+            a,
+            Input {
+                yaw: crate::yaw_towards(Vec2::X),
+                ..Input::default()
+            },
+        );
+        w.step(DT);
+        w.take_events();
+        (w, a, b)
+    }
+
+    fn fire(yaw: f32) -> Input {
+        Input {
+            yaw,
+            fire: true,
+            ..Input::default()
+        }
+    }
+
+    /// Steps the world while a client keeps sending the same input.
+    fn hold(w: &mut World, id: PlayerId, input: Input, seconds: f32) {
+        for _ in 0..(seconds / DT).ceil() as usize {
+            w.set_input(id, input);
+            w.step(DT);
+        }
+    }
+
+    fn run(w: &mut World, seconds: f32) {
+        for _ in 0..(seconds / DT).ceil() as usize {
+            w.step(DT);
+        }
+    }
+
+    #[test]
+    fn a_shot_hurts_whoever_is_in_front() {
+        let (mut w, a, b) = duel();
+        w.set_input(a, fire(crate::yaw_towards(Vec2::X)));
+        w.step(DT);
+        assert_eq!(
+            w.players[1].health,
+            MAX_HEALTH - Weapon::Pistol.spec().damage
+        );
+        assert!(
+            w.take_events()
+                .iter()
+                .any(|e| matches!(e, Event::Hurt { victim, by, .. } if *victim == b && *by == a))
+        );
+    }
+
+    #[test]
+    fn a_shot_the_other_way_hurts_nobody() {
+        let (mut w, a, _) = duel();
+        w.set_input(a, fire(crate::yaw_towards(Vec2::Y)));
+        w.step(DT);
+        assert_eq!(w.players[1].health, MAX_HEALTH);
+    }
+
+    #[test]
+    fn holding_the_trigger_of_a_pistol_fires_once() {
+        let (mut w, a, _) = duel();
+        for _ in 0..60 {
+            w.set_input(a, fire(0.0));
+            w.step(DT);
+        }
+        assert_eq!(w.players[0].slots[Weapon::Pistol.index()].loaded, 11);
+    }
+
+    #[test]
+    fn a_click_between_two_steps_is_not_lost() {
+        let (mut w, a, _) = duel();
+        w.set_input(a, fire(0.0));
+        w.set_input(a, Input::default());
+        w.step(DT);
+        assert_eq!(w.players[0].slots[Weapon::Pistol.index()].loaded, 11);
+    }
+
+    #[test]
+    fn a_weapon_choice_between_two_steps_is_not_lost() {
+        let (mut w, a, _) = duel();
+        w.set_input(
+            a,
+            Input {
+                select: Some(Weapon::Knife),
+                ..Input::default()
+            },
+        );
+        w.set_input(a, Input::default());
+        w.step(DT);
+        assert_eq!(w.players[0].weapon, Weapon::Knife);
+    }
+
+    #[test]
+    fn reloading_moves_rounds_from_the_reserve() {
+        let (mut w, a, _) = duel();
+        w.set_input(a, fire(0.0));
+        w.step(DT);
+        w.set_input(
+            a,
+            Input {
+                reload: true,
+                ..Input::default()
+            },
+        );
+        w.step(DT);
+        w.set_input(a, Input::default());
+        run(&mut w, 1.5);
+        let slot = w.players[0].slots[Weapon::Pistol.index()];
+        assert_eq!((slot.loaded, slot.reserve), (12, 35));
+    }
+
+    #[test]
+    fn an_empty_gun_clicks() {
+        let (mut w, a, _) = duel();
+        w.players[0].slots[Weapon::Pistol.index()] = Slot {
+            owned: true,
+            loaded: 0,
+            reserve: 0,
+        };
+        w.set_input(a, fire(0.0));
+        w.step(DT);
+        assert!(w.take_events().contains(&Event::DryFire { by: a }));
+    }
+
+    #[test]
+    fn the_knife_only_reaches_close_targets_in_front() {
+        let (mut w, a, _) = duel();
+        w.players[0].weapon = Weapon::Knife;
+        let east = crate::yaw_towards(Vec2::X);
+        w.set_input(a, fire(east));
+        w.step(DT);
+        assert_eq!(w.players[1].health, MAX_HEALTH);
+        w.players[1].pos = w.players[0].pos + Vec2::X;
+        hold(&mut w, a, fire(east), 0.6);
+        assert!(w.players[1].health < MAX_HEALTH);
+    }
+
+    #[test]
+    fn dying_scores_and_respawns() {
+        let (mut w, a, b) = duel();
+        w.players[1].health = 1.0;
+        w.set_input(a, fire(crate::yaw_towards(Vec2::X)));
+        w.step(DT);
+        assert_eq!((w.players[0].kills, w.players[1].deaths), (1, 1));
+        assert!(w.snapshot(b, &[]).unwrap().own.respawn.is_some());
+        run(&mut w, RESPAWN_DELAY + 0.1);
+        assert_eq!(w.players[1].health, MAX_HEALTH);
+    }
+
+    #[test]
+    fn players_start_out_facing_the_middle_of_the_map() {
+        let mut w = world(0);
+        let id = w.join("a", 0);
+        w.step(DT);
+        let p = &w.players[0];
+        let middle = w.map.size.as_vec2() * crate::map::TILE / 2.0;
+        assert!(bearing(p.pos, p.yaw, middle).abs() < 1e-3);
+        let yaw = p.yaw;
+        assert!(w.take_events().iter().any(
+            |e| matches!(e, Event::Spawned { who, yaw: told } if *who == id && (told - yaw).abs() < 1e-3)
+        ));
+    }
+
+    #[test]
+    fn a_health_pack_heals_and_goes_away_for_a_while() {
+        let (mut w, _, _) = duel();
+        let index = w
+            .map
+            .pickups
+            .iter()
+            .position(|p| p.kind == PickupKind::Health)
+            .unwrap();
+        w.players[0].pos = w.map.pickups[index].pos;
+        w.step(DT);
+        assert_eq!(w.pickups[index], 0.0, "a healthy player leaves it alone");
+        w.players[0].health = 20.0;
+        w.step(DT);
+        assert_eq!(w.players[0].health, 20.0 + HEALTH_PACK);
+        assert!(w.pickups[index] > 0.0);
+    }
+
+    #[test]
+    fn picking_up_a_gun_equips_it() {
+        let (mut w, _, _) = duel();
+        let gun = PickupKind::Gun(Weapon::Shotgun);
+        w.players[0].pos = w.map.pickups.iter().find(|p| p.kind == gun).unwrap().pos;
+        w.step(DT);
+        assert_eq!(w.players[0].weapon, Weapon::Shotgun);
+        assert_eq!(w.players[0].slots[Weapon::Shotgun.index()].loaded, 6);
+    }
+
+    #[test]
+    fn walking_into_a_wall_bumps_once_per_visit() {
+        let (mut w, a, _) = duel();
+        hold(
+            &mut w,
+            a,
+            Input {
+                walk: Vec2::Y,
+                ..Input::default()
+            },
+            2.0,
+        );
+        let bumps = |w: &mut World| {
+            w.take_events()
+                .iter()
+                .filter(|e| matches!(e, Event::Bump { .. }))
+                .count()
+        };
+        assert_eq!(bumps(&mut w), 1);
+    }
+
+    #[test]
+    fn sprinting_runs_out() {
+        let (mut w, a, _) = duel();
+        let sprint = Input {
+            walk: Vec2::Y,
+            sprint: true,
+            ..Input::default()
+        };
+        hold(&mut w, a, sprint, SPRINT_DRAIN + 0.1);
+        assert!(w.players[0].winded);
+    }
+
+    #[test]
+    fn a_silent_client_stops_walking_but_keeps_its_heading() {
+        let (mut w, a, _) = duel();
+        let yaw = crate::yaw_towards(Vec2::X);
+        w.set_input(
+            a,
+            Input {
+                walk: Vec2::Y,
+                yaw,
+                ..Input::default()
+            },
+        );
+        run(&mut w, INPUT_LIFETIME + 0.1);
+        let stopped = w.players[0].pos;
+        run(&mut w, 0.5);
+        assert_eq!(w.players[0].pos, stopped);
+        assert!((w.players[0].yaw - yaw).abs() < 1e-3);
+    }
+
+    #[test]
+    fn broken_numbers_from_a_client_are_ignored() {
+        let (mut w, a, _) = duel();
+        w.set_input(
+            a,
+            Input {
+                yaw: f32::NAN,
+                ..Input::default()
+            },
+        );
+        w.set_input(
+            a,
+            Input {
+                walk: Vec2::splat(f32::INFINITY),
+                ..Input::default()
+            },
+        );
+        w.step(DT);
+        assert!(w.players[0].pos.is_finite() && w.players[0].yaw.is_finite());
+    }
+
+    #[test]
+    fn walking_faster_than_allowed_is_clamped() {
+        let (mut w, a, _) = duel();
+        let before = w.players[0].pos;
+        w.set_input(
+            a,
+            Input {
+                walk: Vec2::new(50.0, 0.0),
+                ..Input::default()
+            },
+        );
+        w.step(DT);
+        assert!(w.players[0].pos.distance(before) <= WALK_SPEED * DT + 1e-4);
+    }
+
+    #[test]
+    fn bots_make_room_for_humans_and_come_back() {
+        let mut w = world(4);
+        assert_eq!(w.players.len(), 4);
+        let ids: Vec<_> = (0..5).map(|i| w.join("human", i)).collect();
+        assert_eq!(w.players.len(), 5);
+        assert!(w.players.iter().all(|p| p.brain.is_none()));
+        for id in ids {
+            w.leave(id);
+        }
+        assert_eq!(w.players.iter().filter(|p| p.brain.is_some()).count(), 4);
+    }
+
+    #[test]
+    fn matches_end_and_move_to_the_next_map() {
+        let mut w = World::new(Config {
+            fill_to: 3,
+            match_seconds: 1.0,
+            first_map: Map::COUNT - 1,
+            seed: 1,
+        });
+        let id = w.join("a", 0);
+        run(&mut w, 1.1);
+        assert!(w.snapshot(id, &[]).unwrap().intermission);
+        run(&mut w, INTERMISSION);
+        assert_eq!((w.map_index(), w.match_number()), (0, 1));
+        assert!(w.players.iter().all(|p| p.alive() && p.kills == 0));
+    }
+
+    #[test]
+    fn bots_find_and_kill_each_other_on_every_map() {
+        for first_map in 0..Map::COUNT {
+            let mut w = World::new(Config {
+                fill_to: 6,
+                match_seconds: 1e6,
+                first_map,
+                seed: 3,
+            });
+            run(&mut w, 120.0);
+            let kills: u32 = w.players.iter().map(|p| p.kills as u32).sum();
+            assert!(
+                kills >= 5,
+                "map {first_map}: only {kills} kills in two minutes"
+            );
+            for p in &w.players {
+                assert!(w.map.walkable(crate::map::tile_of(p.pos)));
+            }
+        }
+    }
+}

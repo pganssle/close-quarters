@@ -1,0 +1,441 @@
+//! Maps, drawn as text. Each character is one square tile.
+
+use crate::{PLAYER_RADIUS, weapon::Weapon};
+use glam::{IVec2, Vec2};
+use std::collections::VecDeque;
+
+pub const TILE: f32 = 2.0;
+pub const WALL_HEIGHT: f32 = 3.2;
+pub const CRATE_HEIGHT: f32 = 0.9;
+
+/// What the floor is made of. Players cannot see it, but they can hear it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Floor {
+    Concrete,
+    Grass,
+    Metal,
+    Water,
+}
+
+impl Floor {
+    pub fn speed_factor(self) -> f32 {
+        match self {
+            Floor::Water => 0.6,
+            _ => 1.0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tile {
+    Floor(Floor),
+    Wall,
+    /// Blocks walking but is low enough to see and shoot over.
+    Crate,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PickupKind {
+    Health,
+    Ammo,
+    Gun(Weapon),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Pickup {
+    pub kind: PickupKind,
+    pub pos: Vec2,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Theme {
+    pub wall: [f32; 3],
+    pub sky: [f32; 3],
+    /// Brightness of the ambient light, 1.0 being a cloudy day.
+    pub ambient: f32,
+    pub indoor: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct Map {
+    pub name: &'static str,
+    pub theme: Theme,
+    pub size: IVec2,
+    tiles: Vec<Tile>,
+    pub spawns: Vec<Vec2>,
+    pub pickups: Vec<Pickup>,
+}
+
+struct Source {
+    name: &'static str,
+    theme: Theme,
+    rows: &'static str,
+}
+
+/// Legend: `#` wall, `c` crate, `.` concrete, `,` grass, `=` metal, `~` water,
+/// `S` spawn, `+` health, `a` ammo, `g` shotgun, `r` rifle. Things standing on
+/// the floor take the floor type of the tile to their left.
+const SOURCES: [Source; 3] = [
+    Source {
+        name: "Warehouse",
+        theme: Theme {
+            wall: [0.42, 0.36, 0.31],
+            sky: [0.05, 0.06, 0.08],
+            ambient: 0.85,
+            indoor: true,
+        },
+        rows: "
+##################
+#S....c....a....S#
+#.##.....##....#.#
+#.#...S..#..c..#.#
+#...cc.==#======.#
+#.g....==..=+==..#
+#......==#======.#
+#c.#...==####.##.#
+#..#...====S=....#
+#..##.##==#==.c..#
+#......#==#==...r#
+#.c..+.#==#==.#..#
+#......====c=.#..#
+#S.cc..=a.....#.S#
+##################",
+    },
+    Source {
+        name: "Garden",
+        theme: Theme {
+            wall: [0.24, 0.36, 0.2],
+            sky: [0.5, 0.68, 0.86],
+            ambient: 1.0,
+            indoor: false,
+        },
+        rows: "
+####################
+#,S,,,,,...,,,,,,S,#
+#,,##,,,...,,,##,,,#
+#,,#a,,,...,,,,#,g,#
+#,,,,,c,...,c,,,,,,#
+#,,,,,~~~.~~~,,,,,,#
+#.....~~~.~~~......#
+#..S..~~~+~~~..S...#
+#.....~~~.~~~......#
+#,,,,,~~~.~~~,,,,,,#
+#,,,,,c,...,c,,,,,,#
+#,r,#,,,...,,,,#,,,#
+#,,,##,,...,,,##,a,#
+#,S,,,,,.+.,,,,,,S,#
+####################",
+    },
+    Source {
+        name: "Rooftops",
+        theme: Theme {
+            wall: [0.36, 0.33, 0.44],
+            sky: [0.62, 0.34, 0.3],
+            ambient: 0.75,
+            indoor: false,
+        },
+        rows: "
+#####################
+#S...c....#....=...S#
+#......a..#....=....#
+#..####...=.c..=.g..#
+#..#..#...#....=....#
+#.....+...#..#####..#
+#..#..#==========#..#
+#..##.#=...S..==.c..#
+#......=.c.#..==....#
+###=####...#..=###=##
+#......=...c..=..=..#
+#.c..r.=======+..=..#
+#......#...#..#..=..#
+#S.....c...#a.c....S#
+#####################",
+    },
+];
+
+impl Map {
+    pub const COUNT: usize = SOURCES.len();
+
+    /// Loads a built-in map. Out-of-range numbers wrap, so that a rotation can
+    /// simply keep counting.
+    pub fn load(index: usize) -> Self {
+        let source = &SOURCES[index % Self::COUNT];
+        Self::parse(source.name, source.theme, source.rows)
+    }
+
+    fn parse(name: &'static str, theme: Theme, rows: &str) -> Self {
+        let rows: Vec<&str> = rows.trim().lines().collect();
+        let size = IVec2::new(rows[0].len() as i32, rows.len() as i32);
+        let mut map = Self {
+            name,
+            theme,
+            size,
+            tiles: Vec::with_capacity((size.x * size.y) as usize),
+            spawns: Vec::new(),
+            pickups: Vec::new(),
+        };
+        for (z, row) in rows.iter().enumerate() {
+            assert_eq!(row.len(), size.x as usize, "{name}: row {z} is ragged");
+            let mut floor = Floor::Concrete;
+            for (x, c) in row.chars().enumerate() {
+                let pos = tile_center(IVec2::new(x as i32, z as i32));
+                let mut pickup = |kind| map.pickups.push(Pickup { kind, pos });
+                match c {
+                    '#' | 'c' => {}
+                    '.' => floor = Floor::Concrete,
+                    ',' => floor = Floor::Grass,
+                    '=' => floor = Floor::Metal,
+                    '~' => floor = Floor::Water,
+                    'S' => map.spawns.push(pos),
+                    '+' => pickup(PickupKind::Health),
+                    'a' => pickup(PickupKind::Ammo),
+                    'g' => pickup(PickupKind::Gun(Weapon::Shotgun)),
+                    'r' => pickup(PickupKind::Gun(Weapon::Rifle)),
+                    other => panic!("{name}: unknown tile {other:?}"),
+                }
+                map.tiles.push(match c {
+                    '#' => Tile::Wall,
+                    'c' => Tile::Crate,
+                    _ => Tile::Floor(floor),
+                });
+            }
+        }
+        map
+    }
+
+    /// The tile at a grid position. Everything outside the map is wall.
+    pub fn tile(&self, at: IVec2) -> Tile {
+        if at.cmplt(IVec2::ZERO).any() || at.cmpge(self.size).any() {
+            return Tile::Wall;
+        }
+        self.tiles[(at.y * self.size.x + at.x) as usize]
+    }
+
+    pub fn floor_at(&self, pos: Vec2) -> Floor {
+        match self.tile(tile_of(pos)) {
+            Tile::Floor(floor) => floor,
+            Tile::Wall | Tile::Crate => Floor::Concrete,
+        }
+    }
+
+    pub fn walkable(&self, at: IVec2) -> bool {
+        matches!(self.tile(at), Tile::Floor(_))
+    }
+
+    /// Moves a player-sized circle, sliding along obstacles. Returns the new
+    /// position and how much of the movement was blocked, 0..1.
+    pub fn slide(&self, from: Vec2, step: Vec2) -> (Vec2, f32) {
+        // Steps longer than the radius could jump past a corner.
+        let parts = (step.length() / (PLAYER_RADIUS * 0.5)).ceil().max(1.0);
+        let mut pos = from;
+        for _ in 0..parts as usize {
+            pos = self.push_out(pos + step / parts);
+        }
+        let wanted = step.length();
+        let blocked = if wanted > 1e-6 {
+            (1.0 - (pos - from).dot(step) / (wanted * wanted)).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        (pos, blocked)
+    }
+
+    fn push_out(&self, mut pos: Vec2) -> Vec2 {
+        let center = tile_of(pos);
+        // Direct neighbours first: resolving against a corner before the face
+        // next to it would make players snag on the seams of a flat wall.
+        const AROUND: [(i32, i32); 8] = [
+            (-1, 0),
+            (1, 0),
+            (0, -1),
+            (0, 1),
+            (-1, -1),
+            (1, -1),
+            (-1, 1),
+            (1, 1),
+        ];
+        for (dx, dz) in AROUND {
+            let at = center + IVec2::new(dx, dz);
+            if self.walkable(at) {
+                continue;
+            }
+            let min = at.as_vec2() * TILE;
+            let nearest = pos.clamp(min, min + TILE);
+            let away = pos - nearest;
+            let distance = away.length();
+            if distance < PLAYER_RADIUS && distance > 1e-6 {
+                pos = nearest + away * (PLAYER_RADIUS / distance);
+            }
+        }
+        pos
+    }
+
+    /// Distance a bullet travels before a wall stops it, at most `range`.
+    /// Crates are low enough to shoot over.
+    pub fn raycast(&self, from: Vec2, dir: Vec2, range: f32) -> f32 {
+        let mut at = tile_of(from);
+        let step = IVec2::new(dir.x.signum() as i32, dir.y.signum() as i32);
+        let next_edge = |at: i32, step: i32, from: f32, dir: f32| {
+            if dir.abs() < 1e-9 {
+                return f32::INFINITY;
+            }
+            ((at + (step > 0) as i32) as f32 * TILE - from) / dir
+        };
+        loop {
+            let tx = next_edge(at.x, step.x, from.x, dir.x);
+            let tz = next_edge(at.y, step.y, from.y, dir.y);
+            let t = tx.min(tz);
+            if t >= range {
+                return range;
+            }
+            if tx < tz {
+                at.x += step.x;
+            } else {
+                at.y += step.y;
+            }
+            if self.tile(at) == Tile::Wall {
+                return t.max(0.0);
+            }
+        }
+    }
+
+    pub fn can_see(&self, from: Vec2, to: Vec2) -> bool {
+        let line = to - from;
+        let distance = line.length();
+        distance < 1e-4 || self.raycast(from, line / distance, distance) >= distance
+    }
+
+    /// The next point to walk to on a shortest path, or `None` if there is no
+    /// path or `from` is already in the same tile as `to`.
+    pub fn next_step(&self, from: Vec2, to: Vec2) -> Option<Vec2> {
+        let (start, goal) = (tile_of(from), tile_of(to));
+        if start == goal || !self.walkable(goal) {
+            return None;
+        }
+        // Search backwards from the goal, so the tile that reaches the start
+        // is the one to step to.
+        let index = |at: IVec2| (at.y * self.size.x + at.x) as usize;
+        let mut seen = vec![false; self.tiles.len()];
+        let mut queue = VecDeque::from([goal]);
+        seen[index(goal)] = true;
+        while let Some(at) = queue.pop_front() {
+            for delta in [IVec2::X, IVec2::NEG_X, IVec2::Y, IVec2::NEG_Y] {
+                let next = at + delta;
+                if next == start {
+                    return Some(tile_center(at));
+                }
+                if self.walkable(next) && !seen[index(next)] {
+                    seen[index(next)] = true;
+                    queue.push_back(next);
+                }
+            }
+        }
+        None
+    }
+}
+
+pub fn tile_of(pos: Vec2) -> IVec2 {
+    (pos / TILE).floor().as_ivec2()
+}
+
+pub fn tile_center(at: IVec2) -> Vec2 {
+    (at.as_vec2() + 0.5) * TILE
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn all() -> impl Iterator<Item = Map> {
+        (0..Map::COUNT).map(Map::load)
+    }
+
+    #[test]
+    fn maps_are_closed() {
+        for map in all() {
+            for x in 0..map.size.x {
+                for z in 0..map.size.y {
+                    let edge = x == 0 || z == 0 || x == map.size.x - 1 || z == map.size.y - 1;
+                    if edge {
+                        assert_eq!(map.tile(IVec2::new(x, z)), Tile::Wall, "{}", map.name);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_spawn_and_pickup_is_reachable() {
+        for map in all() {
+            assert!(map.spawns.len() >= 4, "{}", map.name);
+            let start = map.spawns[0];
+            let places = map
+                .spawns
+                .iter()
+                .copied()
+                .chain(map.pickups.iter().map(|p| p.pos));
+            for place in places.skip(1) {
+                assert!(
+                    map.next_step(start, place).is_some(),
+                    "{} {place}",
+                    map.name
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_map_offers_both_guns_health_and_ammo() {
+        for map in all() {
+            for kind in [
+                PickupKind::Health,
+                PickupKind::Ammo,
+                PickupKind::Gun(Weapon::Shotgun),
+                PickupKind::Gun(Weapon::Rifle),
+            ] {
+                assert!(
+                    map.pickups.iter().any(|p| p.kind == kind),
+                    "{} {kind:?}",
+                    map.name
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn nobody_can_be_pushed_into_a_wall() {
+        for map in all() {
+            for spawn in &map.spawns {
+                for i in 0..64 {
+                    let yaw = i as f32 * 0.1;
+                    let mut pos = *spawn;
+                    for _ in 0..400 {
+                        pos = map.slide(pos, crate::forward(yaw) * 0.12).0;
+                        assert!(map.walkable(tile_of(pos)), "{} {pos}", map.name);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn walking_straight_into_a_wall_is_blocked_and_along_it_is_not() {
+        let map = Map::load(0);
+        let corner = tile_center(IVec2::new(1, 1));
+        let against = map.slide(corner, Vec2::new(0.0, -1.5)).0;
+        assert!(map.slide(against, Vec2::new(0.0, -0.1)).1 > 0.99);
+        let (moved, blocked) = map.slide(against, Vec2::new(0.1, 0.0));
+        assert!(blocked < 0.01);
+        assert!((moved.x - against.x - 0.1).abs() < 1e-4);
+    }
+
+    #[test]
+    fn walls_stop_bullets_and_crates_do_not() {
+        let map = Map::load(0);
+        // Row 1 of the warehouse: spawn at x=1, crate at x=6, wall at x=17.
+        let from = tile_center(IVec2::new(1, 1));
+        let hit = map.raycast(from, Vec2::X, 100.0);
+        assert!((hit - (17.0 * TILE - from.x)).abs() < 1e-3, "{hit}");
+        assert!(!map.can_see(from, tile_center(IVec2::new(3, 3))));
+    }
+}
