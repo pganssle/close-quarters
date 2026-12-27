@@ -412,6 +412,53 @@ window.shell = (() => {
     showScores();
   }
 
+  // The radar turns with the player: ahead is always up.
+  const radar = (() => {
+    const TILE = 16; // Pixels.
+    const canvas2d = $("radar").getContext("2d");
+    const walls = document.createElement("canvas");
+    function map(columns, tiles) {
+      walls.width = columns * TILE;
+      walls.height = (tiles.length / columns) * TILE;
+      const c = walls.getContext("2d");
+      const colors = ["#5c564c", "#1b1815", "#8a6a3c"]; // Floor, wall, crate.
+      tiles.forEach((tile, i) => {
+        c.fillStyle = colors[tile];
+        c.fillRect((i % columns) * TILE, Math.floor(i / columns) * TILE, TILE, TILE);
+      });
+    }
+    function draw(x, z, yaw, blips) {
+      const size = $("radar").width;
+      const c = canvas2d;
+      c.setTransform(1, 0, 0, 1, 0, 0);
+      c.fillStyle = "#1b1815";
+      c.fillRect(0, 0, size, size);
+      c.translate(size / 2, size / 2);
+      c.rotate(yaw);
+      c.drawImage(walls, -x * TILE, -z * TILE);
+      for (let i = 0; i < blips.length; i += 3) {
+        let [dx, dz] = [(blips[i] - x) * TILE, (blips[i + 1] - z) * TILE];
+        // Those out of range stay visible at the rim.
+        const fit = Math.min(1, (size / 2 - 12) / Math.max(1, Math.hypot(dx, dz)));
+        c.globalAlpha = blips[i + 2];
+        c.fillStyle = "#ff4a3a";
+        c.beginPath();
+        c.arc(dx * fit, dz * fit, 8, 0, 7);
+        c.fill();
+      }
+      c.globalAlpha = 1;
+      c.rotate(-yaw);
+      c.fillStyle = "#fff";
+      c.beginPath();
+      c.moveTo(0, -11);
+      c.lineTo(8, 9);
+      c.lineTo(0, 4);
+      c.lineTo(-8, 9);
+      c.fill();
+    }
+    return { map, draw };
+  })();
+
   function showScores() {
     const over = latest?.intermission ?? false;
     const show = playing() && latest !== null && (over || held.has("Tab"));
@@ -599,6 +646,8 @@ window.shell = (() => {
     hud,
     feed,
     announce,
+    radarMap: radar.map,
+    radar: radar.draw,
     sound: sound.play,
     pose: () => debug("pose") ?? undefined,
     ready() {

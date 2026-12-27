@@ -37,6 +37,7 @@ fn main() {
                 scenery::show_pickups,
                 others::update,
                 avatar::update,
+                game::radar,
                 game::report,
             )
                 .chain(),

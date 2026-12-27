@@ -39,7 +39,8 @@ canvas { display: block; outline: none; }
 #slots li.owned { color: var(--ink); }
 #slots li.held { color: var(--accent); font-weight: 700; }
 
-#feed { top: 20px; right: 28px; list-style: none; padding: 0; text-align: right; }
+#radar { top: 20px; right: 28px; width: 160px; height: 160px; border-radius: 50%; opacity: .85; }
+#feed { top: 194px; right: 28px; list-style: none; padding: 0; text-align: right; }
 #feed li { animation: fade 6s forwards; }
 #feed li.mine { color: var(--accent); }
 #announcement { top: 62px; left: 0; right: 0; text-align: center; font-size: 1.7rem; font-weight: 600; }

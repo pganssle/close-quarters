@@ -6,7 +6,7 @@ use bevy::prelude::*;
 use face::{Mood, Situation, Stimulus, Threat};
 use sim::{
     ClientMsg, Event, Input, Map, PlayerId, PlayerView, ServerMsg, Snapshot, Weapon, bearing,
-    map::{Floor, PickupKind},
+    map::{Floor, PickupKind, TILE, Tile},
     protocol,
 };
 use wasm_bindgen::JsValue;
@@ -16,6 +16,8 @@ const HUD_INTERVAL: f32 = 0.05;
 /// Metres walked per footstep.
 const STRIDE: f32 = 1.5;
 const EARSHOT: f32 = 32.0;
+/// Seconds until an enemy fades from the radar.
+const RADAR_MEMORY: f32 = 2.0;
 
 #[derive(Resource)]
 pub struct Game {
@@ -41,6 +43,8 @@ pub struct Game {
     since_hud: f32,
     /// Distance each player has walked since their last footstep.
     strides: Vec<(PlayerId, Vec2, f32)>,
+    /// Where enemies were last noticed, and how many seconds ago.
+    spotted: Vec<(PlayerId, Vec2, f32)>,
 }
 
 impl Default for Game {
@@ -61,6 +65,7 @@ impl Default for Game {
             since_send: 0.0,
             since_hud: 0.0,
             strides: Vec::new(),
+            spotted: Vec::new(),
         }
     }
 }
@@ -87,13 +92,18 @@ impl Game {
         }
     }
 
+    fn sees(&self, at: Vec2) -> bool {
+        self.bearing(at).abs() < face::PERIPHERY && self.map.can_see(self.pos, at)
+    }
+
+    fn spot(&mut self, id: PlayerId, at: Vec2) {
+        self.spotted.retain(|(known, ..)| *known != id);
+        self.spotted.push((id, at, 0.0));
+    }
+
     /// The enemy the avatar's eyes are on.
     fn threat(&self) -> Option<Threat> {
-        let seen = |p: &&PlayerView| {
-            p.alive()
-                && self.bearing(p.pos).abs() < face::PERIPHERY
-                && self.map.can_see(self.pos, p.pos)
-        };
+        let seen = |p: &&PlayerView| p.alive() && self.sees(p.pos);
         // Prefer whoever is closest to the line of fire: that is who the
         // player is trying to aim at. Distance decides between equals.
         let urgency = |p: &PlayerView| self.bearing(p.pos).abs() + p.pos.distance(self.pos) * 0.04;
@@ -184,6 +194,7 @@ impl Game {
                         self.sound_at("impact", *end, 0.5);
                     }
                 } else if gun {
+                    self.spot(by, from);
                     let distance = from.distance(self.pos);
                     self.far_flash = (from, 1.0);
                     let loudness = (1.0 - distance / EARSHOT).clamp(0.0, 1.0);
@@ -338,6 +349,16 @@ pub fn receive(mut game: ResMut<Game>, time: Res<Time>) {
                 game.map = Map::load(map);
                 game.map_version += 1;
                 game.strides.clear();
+                game.spotted.clear();
+                let tiles: Vec<u8> = (0..game.map.size.y)
+                    .flat_map(|z| (0..game.map.size.x).map(move |x| IVec2::new(x, z)))
+                    .map(|at| match game.map.tile(at) {
+                        Tile::Floor(_) => 0,
+                        Tile::Wall => 1,
+                        Tile::Crate => 2,
+                    })
+                    .collect();
+                shell::radar_map(game.map.size.x, &tiles);
                 shell::announce(game.map.name);
             }
             Ok(ServerMsg::Snapshot(mut snapshot)) => {
@@ -364,6 +385,39 @@ pub fn receive(mut game: ResMut<Game>, time: Res<Time>) {
             game.speed += (speed.min(8.0) - game.speed) * (1.0 - (-dt / 0.1).exp());
         }
     }
+}
+
+/// Draws the radar. It only knows what the avatar has seen or heard, or there
+/// would be no need to watch its face.
+pub fn radar(mut game: ResMut<Game>, time: Res<Time>) {
+    let Some(alive) = game.own_view().map(|p| p.alive()) else {
+        return;
+    };
+    let dt = time.delta_secs();
+    for (.., age) in &mut game.spotted {
+        *age += dt;
+    }
+    let gone: Vec<PlayerId> = game
+        .opponents()
+        .filter(|p| !p.alive())
+        .map(|p| p.id)
+        .collect();
+    game.spotted
+        .retain(|(id, _, age)| *age < RADAR_MEMORY && !gone.contains(id));
+    let seen: Vec<_> = game
+        .opponents()
+        .filter(|p| alive && p.alive() && game.sees(p.pos))
+        .map(|p| (p.id, p.pos))
+        .collect();
+    for (id, at) in seen {
+        game.spot(id, at);
+    }
+    let blips: Vec<f32> = game
+        .spotted
+        .iter()
+        .flat_map(|(_, at, age)| [at.x / TILE, at.y / TILE, 1.0 - age / RADAR_MEMORY])
+        .collect();
+    shell::radar(game.pos.x / TILE, game.pos.y / TILE, game.yaw, &blips);
 }
 
 /// Reads the controls and passes them on to the host.

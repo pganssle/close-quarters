@@ -45,6 +45,14 @@ extern "C" {
     pub fn hud(state: &JsValue);
     #[wasm_bindgen(js_namespace = shell)]
     pub fn feed(killer: &str, weapon: &str, victim: &str, mine: bool);
+    /// Describes a new map to the radar, one byte per tile: 0 floor, 1 wall,
+    /// 2 crate.
+    #[wasm_bindgen(js_namespace = shell, js_name = radarMap)]
+    pub fn radar_map(columns: i32, tiles: &[u8]);
+    /// Draws the radar around a position given in tiles. `blips` holds x, z
+    /// and brightness of each enemy in turn.
+    #[wasm_bindgen(js_namespace = shell)]
+    pub fn radar(x: f32, z: f32, yaw: f32, blips: &[f32]);
     #[wasm_bindgen(js_namespace = shell)]
     pub fn announce(text: &str);
 
