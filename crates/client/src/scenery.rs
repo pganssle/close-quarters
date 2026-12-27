@@ -1,12 +1,110 @@
 //! The map as seen over the avatar's shoulder.
 
-use crate::{avatar::to_mesh, game::Game};
-use bevy::prelude::*;
-use face::geometry::Shape;
-use sim::{
-    Map,
-    map::{CRATE_HEIGHT, Floor, PickupKind, TILE, Tile, WALL_HEIGHT},
+use crate::{
+    assets::{self, Surface, model, surface},
+    game::Game,
 };
+use bevy::{
+    asset::RenderAssetUsages,
+    light::CascadeShadowConfigBuilder,
+    math::{ivec2, vec2, vec3},
+    mesh::{Indices, PrimitiveTopology},
+    prelude::*,
+};
+use sim::{
+    Map, Weapon,
+    map::{CRATE_HEIGHT, Floor, PickupKind, TILE, Tile, WALL_HEIGHT, tile_center},
+};
+use std::f32::consts::FRAC_PI_2;
+
+#[derive(Clone)]
+pub struct Prop {
+    pub mesh: Handle<Mesh>,
+    pub material: Handle<StandardMaterial>,
+}
+
+/// Everything maps are made from.
+#[derive(Resource)]
+pub struct Kit {
+    surfaces: Vec<Handle<StandardMaterial>>,
+    crate_: Prop,
+    lamp: Prop,
+    medical: Prop,
+    ammo: Prop,
+    pub pistol: Prop,
+    pub shotgun: Prop,
+    pub rifle: Prop,
+}
+
+pub fn load(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut images: ResMut<Assets<Image>>,
+) {
+    let concrete = surface!("textures/concrete_wall_008");
+    let surfaces = MATERIALS
+        .map(|material| match material {
+            Material::Concrete => surface!("textures/concrete_floor_worn_001"),
+            Material::Grass => surface!("textures/aerial_grass_rock"),
+            Material::Metal => surface!("textures/metal_plate_02"),
+            Material::Iron => surface!("textures/corrugated_iron_02"),
+            Material::Stone => surface!("textures/mossy_stone_wall"),
+            Material::Brick => surface!("textures/red_brick_03"),
+            Material::Ceiling | Material::Water => concrete,
+        })
+        .into_iter()
+        .zip(MATERIALS)
+        .map(|(surface, material)| {
+            if material == Material::Water {
+                return materials.add(StandardMaterial {
+                    base_color: Color::srgb(0.03, 0.09, 0.13),
+                    perceptual_roughness: 0.08,
+                    reflectance: 0.8,
+                    ..default()
+                });
+            }
+            materials.add(assets::material(&surface, &mut images))
+        })
+        .collect();
+    let mut prop = |mesh: &[u8], surface: Surface| Prop {
+        mesh: meshes.add(assets::mesh(mesh)),
+        material: materials.add(assets::material(&surface, &mut images)),
+    };
+    let crate_ = prop(
+        model!("props/wooden_crate_02"),
+        surface!("props/wooden_crate_02"),
+    );
+    let lamp = prop(
+        model!("props/hanging_industrial_lamp"),
+        surface!("props/hanging_industrial_lamp"),
+    );
+    let medical = prop(model!("props/medical_box"), surface!("props/medical_box"));
+    let ammo = prop(model!("props/ammo_box"), surface!("props/ammo_box"));
+    let pistol = prop(
+        model!("props/service_pistol"),
+        surface!("props/service_pistol"),
+    );
+    let rifle = prop(
+        model!("props/bolt_action_rifle_7_62"),
+        surface!("props/bolt_action_rifle_7_62"),
+    );
+    // Its texture is a patch of the crate's.
+    let shotgun = Prop {
+        mesh: meshes.add(assets::mesh(model!("props/shotgun"))),
+        material: crate_.material.clone(),
+    };
+    commands.insert_resource(Kit {
+        surfaces,
+        crate_,
+        lamp,
+        medical,
+        ammo,
+        pistol,
+        shotgun,
+        rifle,
+    });
+}
 
 #[derive(Component)]
 pub struct Scenery;
@@ -18,9 +116,16 @@ pub fn setup(mut commands: Commands) {
     commands.spawn((
         DirectionalLight {
             illuminance: 5_000.0,
+            shadow_maps_enabled: true,
             ..default()
         },
         Transform::from_xyz(4.0, 9.0, 3.0).looking_at(Vec3::ZERO, Vec3::Y),
+        CascadeShadowConfigBuilder {
+            num_cascades: 1,
+            maximum_distance: 30.0,
+            ..default()
+        }
+        .build(),
     ));
 }
 
@@ -30,7 +135,7 @@ pub fn rebuild(
     game: Res<Game>,
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    kit: Res<Kit>,
     mut clear: ResMut<ClearColor>,
     mut ambient: ResMut<GlobalAmbientLight>,
     mut sun: Single<&mut DirectionalLight>,
@@ -56,33 +161,78 @@ pub fn rebuild(
         6_000.0 * theme.ambient
     };
 
-    let material = materials.add(StandardMaterial {
-        perceptual_roughness: 0.95,
-        reflectance: 0.15,
-        ..default()
-    });
-    commands.spawn((
-        Scenery,
-        Mesh3d(meshes.add(to_mesh(build(&game.map)))),
-        MeshMaterial3d(material),
-    ));
-    let cube = meshes.add(Cuboid::new(0.36, 0.36, 0.36));
+    for (surface, shape) in build(&game.map) {
+        if shape.positions.is_empty() {
+            continue;
+        }
+        commands.spawn((
+            Scenery,
+            Mesh3d(meshes.add(shape.into_mesh())),
+            MeshMaterial3d(kit.surfaces[surface as usize].clone()),
+        ));
+    }
+
+    let tiles = (0..game.map.size.y).flat_map(|z| (0..game.map.size.x).map(move |x| ivec2(x, z)));
+    for at in tiles {
+        let center = tile_center(at);
+        let odd = (at.x * 5 + at.y * 3) % 4;
+        match game.map.tile(at) {
+            Tile::Crate => {
+                // Two crates side by side fill a tile.
+                let turn = Quat::from_rotation_y(odd as f32 * FRAC_PI_2);
+                for side in [-0.5, 0.5] {
+                    commands.spawn((
+                        Scenery,
+                        Mesh3d(kit.crate_.mesh.clone()),
+                        MeshMaterial3d(kit.crate_.material.clone()),
+                        Transform::from_translation(
+                            vec3(center.x, 0.0, center.y) + turn * vec3(side, 0.0, 0.0),
+                        )
+                        .with_rotation(turn)
+                        .with_scale(vec3(
+                            1.0 / 0.53,
+                            CRATE_HEIGHT / 0.46,
+                            2.0 / 1.17,
+                        )),
+                    ));
+                }
+            }
+            Tile::Floor(_) if theme.indoor && at.x % 5 == 2 && at.y % 5 == 2 => {
+                commands.spawn((
+                    Scenery,
+                    Mesh3d(kit.lamp.mesh.clone()),
+                    MeshMaterial3d(kit.lamp.material.clone()),
+                    Transform::from_xyz(center.x, WALL_HEIGHT, center.y),
+                ));
+                commands.spawn((
+                    Scenery,
+                    PointLight {
+                        intensity: 130_000.0 * theme.ambient,
+                        range: 11.0,
+                        color: Color::srgb(1.0, 0.82, 0.6),
+                        ..default()
+                    },
+                    Transform::from_xyz(center.x, WALL_HEIGHT - 1.0, center.y),
+                ));
+            }
+            _ => {}
+        }
+    }
+
     for (i, pickup) in game.map.pickups.iter().enumerate() {
-        let color = match pickup.kind {
-            PickupKind::Health => Color::srgb(0.9, 0.15, 0.2),
-            PickupKind::Ammo => Color::srgb(0.85, 0.7, 0.2),
-            PickupKind::Gun(_) => Color::srgb(0.25, 0.6, 0.95),
+        let (prop, scale) = match pickup.kind {
+            PickupKind::Health => (&kit.medical, 0.9),
+            PickupKind::Ammo => (&kit.ammo, 1.6),
+            PickupKind::Gun(Weapon::Shotgun) => (&kit.shotgun, 1.0),
+            PickupKind::Gun(Weapon::Rifle) => (&kit.rifle, 1.0),
+            PickupKind::Gun(_) => (&kit.pistol, 2.0),
         };
         commands.spawn((
             Scenery,
             Pickup(i),
-            Mesh3d(cube.clone()),
-            MeshMaterial3d(materials.add(StandardMaterial {
-                base_color: color,
-                emissive: color.to_linear() * 0.6,
-                ..default()
-            })),
-            Transform::from_xyz(pickup.pos.x, 0.6, pickup.pos.y),
+            Mesh3d(prop.mesh.clone()),
+            MeshMaterial3d(prop.material.clone()),
+            Transform::from_xyz(pickup.pos.x, 0.8, pickup.pos.y).with_scale(Vec3::splat(scale)),
         ));
     }
 }
@@ -106,105 +256,149 @@ pub fn show_pickups(
     }
 }
 
-fn build(map: &Map) -> Shape {
-    let mut shape = Shape::default();
-    let wall = Vec3::from_array(map.theme.wall).powf(2.2);
-    for z in 0..map.size.y {
-        for x in 0..map.size.x {
-            let at = IVec2::new(x, z);
-            // A little variation keeps large surfaces from looking flat, and
-            // gives the eye something to judge turning speed by.
-            let vary = 0.85 + ((x * 7 + z * 13) % 5) as f32 * 0.06;
-            let min = at.as_vec2() * TILE;
-            match map.tile(at) {
-                Tile::Floor(floor) => {
-                    let color = match floor {
-                        Floor::Concrete => Vec3::new(0.16, 0.155, 0.15),
-                        Floor::Grass => Vec3::new(0.07, 0.17, 0.04),
-                        Floor::Metal => Vec3::new(0.10, 0.13, 0.17),
-                        Floor::Water => Vec3::new(0.03, 0.14, 0.24),
-                    };
-                    top(&mut shape, min, 0.0, color * vary);
-                    if map.theme.indoor {
-                        ceiling(&mut shape, min, wall * 0.35 * vary);
-                    }
-                }
-                Tile::Wall => block(&mut shape, map, at, WALL_HEIGHT, wall * vary),
-                Tile::Crate => {
-                    top(&mut shape, min, 0.0, Vec3::splat(0.05));
-                    block(
-                        &mut shape,
-                        map,
-                        at,
-                        CRATE_HEIGHT,
-                        Vec3::new(0.30, 0.17, 0.07) * vary,
-                    );
-                }
-            }
-        }
-    }
-    shape
+/// What a part of the map is made of. Indexes [`Kit::surfaces`].
+#[derive(Clone, Copy, PartialEq)]
+enum Material {
+    Concrete,
+    Grass,
+    Metal,
+    Water,
+    Iron,
+    Stone,
+    Brick,
+    Ceiling,
 }
 
-/// A box filling one tile, without the sides that face an equal box.
-fn block(shape: &mut Shape, map: &Map, at: IVec2, height: f32, color: Vec3) {
-    let min = at.as_vec2() * TILE;
-    let (a, b) = (min, min + TILE);
-    let tile = map.tile(at);
-    let up = Vec3::Y * height;
-    for (side, from, to) in [
-        (IVec2::Y, Vec2::new(a.x, b.y), Vec2::new(b.x, b.y)),
-        (IVec2::NEG_Y, Vec2::new(b.x, a.y), Vec2::new(a.x, a.y)),
-        (IVec2::X, Vec2::new(b.x, b.y), Vec2::new(b.x, a.y)),
-        (IVec2::NEG_X, Vec2::new(a.x, a.y), Vec2::new(a.x, b.y)),
-    ] {
-        let next = map.tile(at + side);
-        if next == tile || next == Tile::Wall {
+const MATERIALS: [Material; 8] = [
+    Material::Concrete,
+    Material::Grass,
+    Material::Metal,
+    Material::Water,
+    Material::Iron,
+    Material::Stone,
+    Material::Brick,
+    Material::Ceiling,
+];
+
+#[derive(Default)]
+struct Shape {
+    positions: Vec<[f32; 3]>,
+    normals: Vec<[f32; 3]>,
+    uvs: Vec<[f32; 2]>,
+    colors: Vec<[f32; 4]>,
+    indices: Vec<u32>,
+}
+
+impl Shape {
+    fn into_mesh(self) -> Mesh {
+        assets::with_tangents(
+            Mesh::new(
+                PrimitiveTopology::TriangleList,
+                RenderAssetUsages::RENDER_WORLD,
+            )
+            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.positions)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, self.normals)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, self.uvs)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, self.colors)
+            .with_inserted_indices(Indices::U32(self.indices)),
+        )
+    }
+
+    /// Corners run counter-clockwise from the bottom left. `shade` darkens the
+    /// lower and upper pair. The texture is laid out by position, so that it
+    /// continues from one quad to the next.
+    fn quad(&mut self, corners: [Vec3; 4], normal: Vec3, [low, high]: [f32; 2]) {
+        let base = self.positions.len() as u32;
+        self.positions.extend(corners.map(|c| c.to_array()));
+        self.normals.extend([normal.to_array(); 4]);
+        self.uvs.extend(corners.map(|c| {
+            let uv = if normal.y != 0.0 {
+                vec2(c.x, c.z)
+            } else {
+                vec2(c.x * normal.z - c.z * normal.x, -c.y)
+            };
+            (uv / TEXTURE_SIZE).to_array()
+        }));
+        self.colors
+            .extend([low, low, high, high].map(|c| [c, c, c, 1.0]));
+        self.indices.extend([0, 1, 2, 0, 2, 3].map(|i| base + i));
+    }
+
+    fn flat(&mut self, at: IVec2, y: f32, shade: f32) {
+        let min = at.as_vec2() * TILE;
+        let corner = |dx: f32, dz: f32| vec3(min.x + dx * TILE, y, min.y + dz * TILE);
+        let up = y < WALL_HEIGHT;
+        let mut corners = [
+            corner(0.0, 1.0),
+            corner(1.0, 1.0),
+            corner(1.0, 0.0),
+            corner(0.0, 0.0),
+        ];
+        if !up {
+            corners.reverse();
+        }
+        self.quad(corners, if up { Vec3::Y } else { Vec3::NEG_Y }, [shade; 2]);
+    }
+}
+
+/// Metres covered by one repetition of a texture.
+const TEXTURE_SIZE: f32 = 2.4;
+
+/// The geometry of a map, by material.
+fn build(map: &Map) -> impl Iterator<Item = (Material, Shape)> {
+    let mut shapes = MATERIALS.map(|material| (material, Shape::default()));
+    let walls = match map.theme.surface {
+        sim::map::Surface::Iron => Material::Iron,
+        sim::map::Surface::Stone => Material::Stone,
+        sim::map::Surface::Brick => Material::Brick,
+        sim::map::Surface::Concrete => Material::Ceiling,
+    };
+    for (x, z) in (0..map.size.y).flat_map(|z| (0..map.size.x).map(move |x| (x, z))) {
+        let at = ivec2(x, z);
+        // A little variation hides that the texture repeats, and gives the
+        // eye something to judge turning speed by.
+        let vary = 0.85 + ((x * 7 + z * 13) % 5) as f32 * 0.05;
+        let tile = map.tile(at);
+        if tile == Tile::Wall {
+            wall(&mut shapes[walls as usize].1, map, at, vary);
             continue;
         }
-        let (from, to) = (Vec3::new(from.x, 0.0, from.y), Vec3::new(to.x, 0.0, to.y));
-        let normal = Vec3::new(side.x as f32, 0.0, side.y as f32);
-        // Darker towards the floor, where less light would reach.
-        quad(
-            shape,
-            [from, to, to + up, from + up],
-            normal,
-            [color * 0.55, color],
-        );
+        let floor = match tile {
+            Tile::Floor(Floor::Grass) => Material::Grass,
+            Tile::Floor(Floor::Metal) => Material::Metal,
+            Tile::Floor(Floor::Water) => Material::Water,
+            _ => Material::Concrete,
+        };
+        shapes[floor as usize].1.flat(at, 0.0, vary);
+        if map.theme.indoor {
+            shapes[Material::Ceiling as usize]
+                .1
+                .flat(at, WALL_HEIGHT, 0.4 * vary);
+        }
     }
-    top(shape, min, height, color * 1.1);
+    shapes.into_iter()
 }
 
-fn top(shape: &mut Shape, min: Vec2, y: f32, color: Vec3) {
-    let corner = |dx: f32, dz: f32| Vec3::new(min.x + dx * TILE, y, min.y + dz * TILE);
-    let corners = [
-        corner(0.0, 1.0),
-        corner(1.0, 1.0),
-        corner(1.0, 0.0),
-        corner(0.0, 0.0),
-    ];
-    quad(shape, corners, Vec3::Y, [color, color]);
-}
-
-fn ceiling(shape: &mut Shape, min: Vec2, color: Vec3) {
-    let corner = |dx: f32, dz: f32| Vec3::new(min.x + dx * TILE, WALL_HEIGHT, min.y + dz * TILE);
-    let corners = [
-        corner(0.0, 0.0),
-        corner(1.0, 0.0),
-        corner(1.0, 1.0),
-        corner(0.0, 1.0),
-    ];
-    quad(shape, corners, Vec3::NEG_Y, [color, color]);
-}
-
-/// Corners run counter-clockwise from the bottom left. The colours are for
-/// the lower and upper pair.
-fn quad(shape: &mut Shape, corners: [Vec3; 4], normal: Vec3, [low, high]: [Vec3; 2]) {
-    let base = shape.positions.len() as u32;
-    shape.positions.extend(corners.map(|c| c.to_array()));
-    shape.normals.extend([normal.to_array(); 4]);
-    shape
-        .colors
-        .extend([low, low, high, high].map(|c| c.extend(1.0).to_array()));
-    shape.indices.extend([0, 1, 2, 0, 2, 3].map(|i| base + i));
+/// The sides of a wall tile that can be seen, and its top.
+fn wall(shape: &mut Shape, map: &Map, at: IVec2, shade: f32) {
+    let min = at.as_vec2() * TILE;
+    let (a, b) = (min, min + TILE);
+    let up = Vec3::Y * WALL_HEIGHT;
+    for (side, from, to) in [
+        (IVec2::Y, vec2(a.x, b.y), vec2(b.x, b.y)),
+        (IVec2::NEG_Y, vec2(b.x, a.y), vec2(a.x, a.y)),
+        (IVec2::X, vec2(b.x, b.y), vec2(b.x, a.y)),
+        (IVec2::NEG_X, vec2(a.x, a.y), vec2(a.x, b.y)),
+    ] {
+        if map.tile(at + side) == Tile::Wall {
+            continue;
+        }
+        let (from, to) = (vec3(from.x, 0.0, from.y), vec3(to.x, 0.0, to.y));
+        let normal = vec3(side.x as f32, 0.0, side.y as f32);
+        // Darker towards the floor, where less light would reach.
+        shape.quad([from, to, to + up, from + up], normal, [shade * 0.6, shade]);
+    }
+    if !map.theme.indoor {
+        shape.flat(at, WALL_HEIGHT - 0.001, shade);
+    }
 }

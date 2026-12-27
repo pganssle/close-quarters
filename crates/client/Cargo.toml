@@ -9,6 +9,8 @@ sim.workspace = true
 face.workspace = true
 wasm-bindgen = "0.2"
 js-sys = "0.3"
+# Bevy can only decode images that go through its asset server.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 
 # HUD, sound, input and networking live in web/shell.js, so only the renderer
 # is needed here.

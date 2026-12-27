@@ -3,6 +3,7 @@
 //! The page around the canvas (HUD, menu, sound, input, connections) lives in
 //! `web/shell.js`; see [`shell`] for the boundary.
 
+mod assets;
 mod avatar;
 mod game;
 mod host;
@@ -27,7 +28,10 @@ fn main() {
         }))
         .insert_resource(ClearColor(Color::BLACK))
         .init_resource::<game::Game>()
-        .add_systems(Startup, (avatar::setup, others::setup, scenery::setup))
+        .add_systems(
+            Startup,
+            (avatar::setup, others::setup, scenery::load, scenery::setup),
+        )
         .add_systems(
             Update,
             (

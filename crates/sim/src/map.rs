@@ -47,9 +47,18 @@ pub struct Pickup {
     pub pos: Vec2,
 }
 
+/// What walls are made of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Surface {
+    Concrete,
+    Iron,
+    Stone,
+    Brick,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Theme {
-    pub wall: [f32; 3],
+    pub surface: Surface,
     pub sky: [f32; 3],
     /// Brightness of the ambient light, 1.0 being a cloudy day.
     pub ambient: f32,
@@ -79,7 +88,7 @@ const SOURCES: [Source; 3] = [
     Source {
         name: "Warehouse",
         theme: Theme {
-            wall: [0.42, 0.36, 0.31],
+            surface: Surface::Iron,
             sky: [0.05, 0.06, 0.08],
             ambient: 0.85,
             indoor: true,
@@ -104,7 +113,7 @@ const SOURCES: [Source; 3] = [
     Source {
         name: "Garden",
         theme: Theme {
-            wall: [0.24, 0.36, 0.2],
+            surface: Surface::Stone,
             sky: [0.5, 0.68, 0.86],
             ambient: 1.0,
             indoor: false,
@@ -129,7 +138,7 @@ const SOURCES: [Source; 3] = [
     Source {
         name: "Rooftops",
         theme: Theme {
-            wall: [0.36, 0.33, 0.44],
+            surface: Surface::Brick,
             sky: [0.62, 0.34, 0.3],
             ambient: 0.75,
             indoor: false,
