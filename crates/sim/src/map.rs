@@ -58,6 +58,19 @@ pub enum Surface {
     Brick,
 }
 
+/// Someone with a part to play in the tutorial.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Actor {
+    /// Stands there and looks at the player.
+    Still,
+    /// Walks back and forth.
+    Pacer,
+    /// Fights back.
+    Fighter,
+    /// Has the player's face. Comes after them, but does nothing.
+    Double,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Theme {
     pub surface: Surface,
@@ -75,6 +88,10 @@ pub struct Map {
     tiles: Vec<Tile>,
     pub spawns: Vec<Vec2>,
     pub pickups: Vec<Pickup>,
+    /// Doorways of the tutorial from west to east. They start out shut.
+    pub gates: Vec<IVec2>,
+    /// Characters waiting in the tutorial.
+    pub actors: Vec<(Actor, Vec2)>,
 }
 
 struct Source {
@@ -164,13 +181,45 @@ const SOURCES: [Source; 3] = [
     },
 ];
 
+/// Lies along the x axis, one lesson per room. Rooms are separated by gates.
+///
+/// Extra legend: `|` gate, `l` pistol, and the actors `d` still, `p` pacer,
+/// `e` fighter, `m` double.
+const TUTORIAL: Source = Source {
+    name: "",
+    theme: Theme {
+        surface: Surface::Concrete,
+        sky: [0.02, 0.02, 0.03],
+        ambient: 0.4,
+        indoor: true,
+    },
+    rows: "
+####################################################################################
+################...d......############==========####################################
+################..........##,,,#######====p=====###..........#######################
+#####=======####cccccccccc##,#~#######cccccccccc###...c....e.#####,,m###############
+#...#=======####..........##,#~#######==========###...c......######,################
+#.S.|====d==|..l..........|,,#~#,,|..g==========|............|.+,,,,,,,,,,,,,,,|...#
+#...#=======####..........##,#~#,#####==========###......c...#######################
+#####=======####cccccccccc##,#~#,#####==========###..c...c...#######################
+################..........##,#~,,##################..........#######################
+################.......d..##########################################################
+####################################################################################",
+};
+
 impl Map {
+    /// Number of the tutorial, which is not part of the rotation.
+    pub const TUTORIAL: usize = usize::MAX;
     pub const COUNT: usize = SOURCES.len();
 
     /// Loads a built-in map. Out-of-range numbers wrap, so that a rotation can
     /// simply keep counting.
     pub fn load(index: usize) -> Self {
-        let source = &SOURCES[index % Self::COUNT];
+        let source = if index == Self::TUTORIAL {
+            &TUTORIAL
+        } else {
+            &SOURCES[index % Self::COUNT]
+        };
         Self::parse(source.name, source.theme, source.rows)
     }
 
@@ -184,15 +233,25 @@ impl Map {
             tiles: Vec::with_capacity((size.x * size.y) as usize),
             spawns: Vec::new(),
             pickups: Vec::new(),
+            gates: Vec::new(),
+            actors: Vec::new(),
         };
         for (z, row) in rows.iter().enumerate() {
             assert_eq!(row.len(), size.x as usize, "{name}: row {z} is ragged");
             let mut floor = Floor::Concrete;
             for (x, c) in row.chars().enumerate() {
                 let pos = tile_center(IVec2::new(x as i32, z as i32));
+                let at = IVec2::new(x as i32, z as i32);
+                let mut actor = |actor| map.actors.push((actor, pos));
                 let mut pickup = |kind| map.pickups.push(Pickup { kind, pos });
                 match c {
                     '#' | 'c' => {}
+                    '|' => map.gates.push(at),
+                    'd' => actor(Actor::Still),
+                    'p' => actor(Actor::Pacer),
+                    'e' => actor(Actor::Fighter),
+                    'm' => actor(Actor::Double),
+                    'l' => pickup(PickupKind::Gun(Weapon::Pistol)),
                     '.' => floor = Floor::Concrete,
                     ',' => floor = Floor::Grass,
                     '=' => floor = Floor::Metal,
@@ -205,13 +264,24 @@ impl Map {
                     other => panic!("{name}: unknown tile {other:?}"),
                 }
                 map.tiles.push(match c {
-                    '#' => Tile::Wall,
+                    '#' | '|' => Tile::Wall,
                     'c' => Tile::Crate,
                     _ => Tile::Floor(floor),
                 });
             }
         }
+        // Found row by row, but numbered from west to east.
+        map.gates.sort_by_key(|gate| gate.x);
         map
+    }
+
+    pub fn gate_open(&self, index: usize) -> bool {
+        self.walkable(self.gates[index])
+    }
+
+    pub fn open_gate(&mut self, index: usize) {
+        let at = self.gates[index];
+        self.tiles[(at.y * self.size.x + at.x) as usize] = Tile::Floor(Floor::Metal);
     }
 
     /// The tile at a grid position. Everything outside the map is wall.
@@ -438,6 +508,27 @@ mod tests {
                     map.name
                 );
             }
+        }
+    }
+
+    #[test]
+    fn the_tutorial_leads_through_its_gates_one_by_one() {
+        let mut map = Map::load(Map::TUTORIAL);
+        let start = map.spawns[0];
+        for i in 0..map.gates.len() {
+            let beyond = tile_center(map.gates[i] + IVec2::X);
+            assert!(
+                map.next_step(start, beyond).is_none(),
+                "gate {i} can be bypassed"
+            );
+            map.open_gate(i);
+            assert!(
+                map.next_step(start, beyond).is_some(),
+                "gate {i} leads nowhere"
+            );
+        }
+        for pickup in &map.pickups {
+            assert!(map.next_step(start, pickup.pos).is_some());
         }
     }
 
