@@ -24,7 +24,12 @@ pub struct Situation {
     pub ducking: bool,
     /// Using a med pack.
     pub healing: bool,
+    /// Has not opened its eyes yet.
+    pub asleep: bool,
     pub threat: Option<Threat>,
+    /// Bearing of something that keeps catching the avatar's eye when there
+    /// is nothing more urgent to look at.
+    pub interest: Option<f32>,
 }
 
 /// Something that just happened to the avatar.
@@ -256,7 +261,9 @@ impl Mood {
         let dread = (1.0 - now.health).powi(2) * 0.55 + closeness * 0.55;
         self.fear += (dread - self.fear) * (1.0 - (-dt / 0.5).exp());
 
-        let target = if now.alive {
+        let target = if now.asleep {
+            asleep(self.time)
+        } else if now.alive {
             self.pose(now, visible)
         } else {
             dead(now)
@@ -311,6 +318,14 @@ impl Mood {
             // Down at the arm that has the needle in it.
             None if now.healing => (Vec2::new(0.3, -0.5), 0.12),
             None if now.reloading => (Vec2::new(-0.12, -0.55), 0.0),
+            // Not a stare, or it would look like an enemy.
+            None if now.interest.is_some() && (self.time * 0.45).fract() < 0.5 => {
+                let at = now.interest.unwrap_or_default();
+                (
+                    Vec2::new((at * 2.0).tanh() * 0.40, 0.0),
+                    at.clamp(-1.2, 1.2) * 0.16,
+                )
+            }
             None => {
                 // Idle scanning, held in steps the way real eyes jump.
                 let step = (self.time * 0.9).floor();
@@ -397,6 +412,17 @@ impl Mood {
     }
 }
 
+fn asleep(time: f32) -> Expression {
+    let breath = (time * 1.5).sin();
+    Expression {
+        lids: 0.0,
+        mouth_open: 0.06 + breath * 0.03,
+        head: Vec3::new(0.05, -0.16 + breath * 0.012, 0.12),
+        shake: Vec3::new(0.0, breath * 0.002, 0.0),
+        ..Expression::default()
+    }
+}
+
 fn dead(now: &Situation) -> Expression {
     Expression {
         brow_raise: Vec2::splat(0.1),
@@ -426,7 +452,9 @@ mod tests {
         reloading: false,
         ducking: false,
         healing: false,
+        asleep: false,
         threat: None,
+        interest: None,
     };
 
     fn settle(mood: &mut Mood, now: &Situation, seconds: f32) -> Expression {
@@ -458,6 +486,36 @@ mod tests {
             left > 0.3 && right < -0.3 && ahead.abs() < 0.01,
             "{left} {right} {ahead}"
         );
+    }
+
+    #[test]
+    fn the_eyes_return_to_something_interesting_but_not_when_in_danger() {
+        let looks = |now: &Situation| {
+            let mut mood = Mood::default();
+            let gaze: Vec<f32> = (0..600)
+                .map(|_| mood.update(now, 1.0 / 60.0).gaze.x)
+                .collect();
+            gaze.iter().filter(|x| **x < -0.3).count()
+        };
+        let interest = Some(-1.0);
+        let calm = looks(&Situation { interest, ..FINE });
+        assert!((150..450).contains(&calm), "{calm}");
+        let in_danger = Situation {
+            interest,
+            ..seeing(0.5)
+        };
+        assert_eq!(looks(&in_danger), 0);
+    }
+
+    #[test]
+    fn the_eyes_stay_shut_until_waking_up() {
+        let asleep = Situation {
+            asleep: true,
+            ..FINE
+        };
+        let mut mood = Mood::default();
+        assert!(settle(&mut mood, &asleep, 1.0).lids < 0.01);
+        assert!(settle(&mut mood, &FINE, 0.5).lids > 0.9);
     }
 
     #[test]
