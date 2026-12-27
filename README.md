@@ -1,0 +1,51 @@
+# Second Person Shooter
+
+A multiplayer shooter in which all you see is your own avatar's face. The maps,
+weapons, bots and opponents are all there. You just cannot see them, except for
+whatever happens to be behind you.
+
+Everything runs in the browser. There is no game server.
+
+## Run it
+
+    ./build.sh            # optimised build into dist/
+    ./build.sh --dev      # much quicker to link, much larger
+    python3 -m http.server -d dist 8000
+
+`dist/` is static files, so any web host will do. The page cannot be opened
+from disk, because browsers do not load WebAssembly from `file://`.
+
+## Playing together
+
+1. Start a game and press Esc. Send the invite link to one player.
+2. They open it and send back their reply link.
+3. Open the reply in the browser that runs the game, or paste it there.
+
+The invite then changes, ready for the next player. The match runs in the
+host's tab and ends when it is closed.
+
+The reply cannot be avoided without a server: WebRTC needs each side to know
+the other's certificate fingerprint before they connect. No STUN server is
+used, so players have to be on the same network. Browsers hide local addresses
+behind mDNS names, so the network has to pass multicast (guest networks often
+do not).
+
+An invite is 67 characters from Chrome and 90 from Firefox, which lists two
+addresses. `web/link.js` explains the format.
+
+## Layout
+
+- `crates/sim`: maps, weapons, movement, bots, protocol, and `Host`, which runs
+  a match. Knows nothing about browsers.
+- `crates/face`: turns events into expressions, and expressions into meshes.
+- `crates/client`: draws the face and what is behind it, with Bevy.
+- `web/shell.js`: menu, HUD, input, synthesised sound.
+- `web/peers.js`, `web/link.js`: connections and links.
+
+Add `?pose=fear` (or calm, pain, joy, aim, fire, left, wrecked, dead) and
+`&look=7` to the address to inspect a face.
+
+## Tests
+
+    cargo test -p sim -p face
+    node --test tests/
