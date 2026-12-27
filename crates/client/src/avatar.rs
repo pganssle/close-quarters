@@ -212,6 +212,15 @@ fn mirror(center: Vec3, gaze: Quat) -> Shape {
     shape
 }
 
+fn lens(near: f32) -> Projection {
+    Projection::from(PerspectiveProjection {
+        fov: 0.42,
+        near,
+        far: 120.0,
+        ..default()
+    })
+}
+
 pub fn setup(
     mut commands: Commands,
     mut people: ResMut<People>,
@@ -277,16 +286,24 @@ pub fn setup(
             rig.spawn((
                 MainCamera,
                 Camera3d::default(),
-                both.clone(),
-                Projection::from(PerspectiveProjection {
-                    fov: 0.42,
-                    near: 0.05,
-                    far: 120.0,
-                    ..default()
-                }),
+                // Walls and people can get between the camera and the avatar.
+                // Whatever is that close is left out.
+                lens(CAMERA_DISTANCE),
                 bevy::core_pipeline::tonemapping::Tonemapping::AcesFitted,
                 Transform::from_xyz(0.0, 0.0, CAMERA_DISTANCE)
                     .looking_at(Vec3::new(0.0, -0.018, 0.0), Vec3::Y),
+                // The avatar is drawn on top, so nothing ever hides it.
+                children![(
+                    Camera3d::default(),
+                    Camera {
+                        order: 1,
+                        clear_color: ClearColorConfig::None,
+                        ..default()
+                    },
+                    SELF,
+                    lens(0.05),
+                    bevy::core_pipeline::tonemapping::Tonemapping::AcesFitted,
+                )],
             ));
             // What the avatar sees, for the reflection in its eyes.
             rig.spawn((
