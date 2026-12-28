@@ -358,6 +358,7 @@ window.shell = (() => {
   let clicked = false;
   let reload = false;
   let jump = false;
+  let heal = false;
   let running = false;
   let lastForward = -Infinity;
   let select = -1;
@@ -416,6 +417,7 @@ window.shell = (() => {
     held.add(event.code);
     if (event.code === "Space") jump = true;
     if (event.code === "KeyR") reload = true;
+    if (event.code === "KeyH") heal = true;
     if (FORWARD.includes(event.code)) {
       running = event.timeStamp - lastForward < DOUBLE_TAP;
       lastForward = event.timeStamp;
@@ -448,10 +450,11 @@ window.shell = (() => {
       fire: firing || clicked,
       reload,
       jump: jump || held.has("Space"),
+      heal,
       select,
     };
     turned = 0;
-    clicked = reload = jump = false;
+    clicked = reload = jump = heal = false;
     select = -1;
     return controls;
   }
@@ -593,11 +596,13 @@ window.shell = (() => {
     text("loaded", usesAmmo ? state.loaded : "–");
     $("loaded").classList.toggle("empty", usesAmmo && state.loaded === 0);
     text("reserve", usesAmmo ? `/ ${state.reserve}` : "");
-    scale("reload-bar", state.reloading ?? 0);
+    scale("reload-bar", state.healing ?? state.reloading ?? 0);
     if ($("rounds").children.length !== state.magazine) {
       $("rounds").replaceChildren(...Array.from({ length: state.magazine }, () => document.createElement("i")));
     }
     [...$("rounds").children].forEach((round, i) => round.classList.toggle("spent", i >= state.loaded));
+    text("packs", `H Med pack × ${state.medpacks}`);
+    $("packs").classList.toggle("none", state.medpacks === 0);
     if ($("slots").children.length !== state.weapons.length) {
       $("slots").replaceChildren(...state.weapons.map((w, i) => {
         const item = document.createElement("li");
@@ -842,6 +847,11 @@ window.shell = (() => {
         tone(to, 0, 1.0, 0.12, "sine", vary(120), 45);
         voice(to, 0.05, 0.4, 0.12, 150, 110, [450, 800]);
       },
+      inject(to) {
+        tone(to, 0, 0.05, 0.14, "square", 900, 500);
+        hiss(to, 0.06, 0.5, 0.35, "highpass", 3200, 5200);
+      },
+      sigh: (to) => hiss(to, 0, 0.9, 0.3, "bandpass", 900, 420),
       jump: (to) => voice(to, 0, 0.3, 0.1, vary(150), 210, [500, 1000]),
       land(to) {
         tone(to, 0, 0.8, 0.1, "sine", vary(100), 45);

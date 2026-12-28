@@ -26,6 +26,8 @@ pub struct Input {
     pub reload: bool,
     pub jump: bool,
     pub duck: bool,
+    /// Use a med pack.
+    pub heal: bool,
     pub select: Option<Weapon>,
 }
 
@@ -77,6 +79,9 @@ pub struct Own {
     /// Seconds until respawn, when dead.
     pub respawn: Option<f32>,
     pub sprint: f32,
+    pub medpacks: u8,
+    /// Progress of using a med pack, 0..1.
+    pub healing: Option<f32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -93,6 +98,8 @@ pub struct PlayerView {
     pub yaw: f32,
     pub health: f32,
     pub weapon: Weapon,
+    /// Using a med pack.
+    pub healing: bool,
     pub kills: u16,
     pub deaths: u16,
 }
@@ -153,6 +160,13 @@ pub enum Event {
     Landed {
         by: PlayerId,
     },
+    /// Started to use a med pack.
+    Healing {
+        by: PlayerId,
+    },
+    Healed {
+        by: PlayerId,
+    },
     /// The client owns its yaw, so it has to adopt this one.
     Spawned {
         who: PlayerId,
@@ -194,6 +208,7 @@ mod tests {
             reload: true,
             jump: true,
             duck: true,
+            heal: false,
             select: Some(Weapon::Rifle),
         });
         assert_eq!(decode::<ClientMsg>(&encode(&msg)).unwrap(), msg);

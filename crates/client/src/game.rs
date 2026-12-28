@@ -160,6 +160,7 @@ impl Game {
             speed: self.speed / 3.6,
             reloading: snapshot.own.reloading.is_some(),
             ducking: own.duck > 0.5,
+            healing: own.healing,
             threat: self.threat(),
         }
     }
@@ -311,7 +312,7 @@ impl Game {
                     self.mood.react(Stimulus::Pickup);
                     let kind = self.map.pickups.get(index).map(|p| p.kind);
                     shell::announce(match kind {
-                        Some(PickupKind::Health) => "Health",
+                        Some(PickupKind::Health) => "Med pack",
                         Some(PickupKind::Ammo) => "Ammunition",
                         Some(PickupKind::Gun(gun)) => gun.spec().name,
                         None => "",
@@ -334,6 +335,18 @@ impl Game {
                 self.sound_from(by, "land");
                 if by == me {
                     self.mood.react(Stimulus::Landed);
+                }
+            }
+            Event::Healing { by } => {
+                self.sound_from(by, "inject");
+                if by == me {
+                    self.mood.react(Stimulus::Jabbed);
+                }
+            }
+            Event::Healed { by } => {
+                if by == me {
+                    self.mood.react(Stimulus::Healed);
+                    shell::sound("sigh", 0.0, 0.0, 1.0);
                 }
             }
             Event::Spawned { who, yaw } => {
@@ -518,6 +531,7 @@ pub fn send(mut game: ResMut<Game>, time: Res<Time>) {
         reload: controls.reload() || pending.reload,
         jump: controls.jump() || pending.jump,
         duck: controls.duck(),
+        heal: controls.heal() || pending.heal,
         select: selected.or(pending.select),
     };
     if game.snapshot.is_none() || game.since_send < SEND_INTERVAL {
@@ -578,6 +592,8 @@ pub fn report(mut game: ResMut<Game>, time: Res<Time>, mut frames: Local<u32>) {
         ("loaded", slot.loaded.into()),
         ("reserve", slot.reserve.into()),
         ("reloading", option(snapshot.own.reloading)),
+        ("medpacks", snapshot.own.medpacks.into()),
+        ("healing", option(snapshot.own.healing)),
         ("respawn", option(snapshot.own.respawn)),
         ("timeLeft", snapshot.time_left.into()),
         ("intermission", snapshot.intermission.into()),

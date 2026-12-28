@@ -38,7 +38,8 @@ pub struct Senses<'a> {
     pub pickups: &'a [bool],
     pub pos: Vec2,
     pub stand: Stand,
-    /// Reloading.
+    pub medpacks: u8,
+    /// Reloading or using a med pack.
     pub busy: bool,
     pub yaw: f32,
     pub health: f32,
@@ -90,6 +91,7 @@ impl Brain {
             None => {
                 self.target = None;
                 self.travel(s, rng, &mut input, dt);
+                input.heal = s.medpacks > 0 && s.health < 45.0;
             }
         }
         input.duck = s.busy && s.map.has_cover(s.pos);
@@ -164,7 +166,7 @@ fn best_weapon(s: &Senses) -> Option<Weapon> {
 
 fn choose_goal(s: &Senses, rng: &mut Rng) -> Vec2 {
     let useful = |kind: PickupKind| match kind {
-        PickupKind::Health => s.health < 60.0,
+        PickupKind::Health => s.health < 60.0 && s.medpacks == 0,
         PickupKind::Ammo => false,
         PickupKind::Gun(gun) => !s.slots[gun.index()].owned,
     };

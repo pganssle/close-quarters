@@ -35,13 +35,14 @@ const CAPTIONS = {
   yelp: "Cry of pain",
   fall: "Body hits ground",
   pickup: "Item collected",
+  inject: "Injector",
   jump: "Jump",
   land: "Landing",
   gate: "Door opens",
   distant: "Distant explosion",
 };
 /** The player's own sounds that are worth a caption; they made the others. */
-const OWN = ["reload", "click", "hurt"];
+const OWN = ["reload", "click", "hurt", "inject"];
 const CAPTION_TIME = 2200;
 const CONNECT_TIME = 2600;
 

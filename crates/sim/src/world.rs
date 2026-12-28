@@ -27,9 +27,12 @@ const PICKUP_REACH: f32 = 1.0;
 const HIT_RADIUS: f32 = 0.5;
 const KNIFE_ARC: f32 = 1.2;
 const HEALTH_PACK: f32 = 50.0;
+const MAX_MEDPACKS: u8 = 2;
+/// Seconds it takes to use a med pack.
+const HEAL_TIME: f32 = 2.0;
 /// Seconds to get all the way down, or back up.
 const DUCK_TIME: f32 = 0.22;
-/// Walking speed when ducked, relative to a normal walk.
+/// Walking speed when ducked or using a med pack, relative to a normal walk.
 const CREEP: f32 = 0.5;
 /// A crouch steadies the gun.
 const DUCKED_SPREAD: f32 = 0.6;
@@ -65,6 +68,7 @@ struct Player {
     clicked: bool,
     reload_pressed: bool,
     jump_pressed: bool,
+    heal_pressed: bool,
     pos: Vec2,
     /// Of the feet above the floor.
     height: f32,
@@ -77,6 +81,8 @@ struct Player {
     slots: [Slot; 4],
     cooldown: f32,
     reload_left: Option<f32>,
+    medpacks: u8,
+    heal_left: Option<f32>,
     sprint: f32,
     /// Set when the tank runs dry; sprinting needs a breather after that.
     winded: bool,
@@ -115,6 +121,8 @@ impl Player {
         self.weapon = Weapon::Pistol;
         self.cooldown = 0.0;
         self.reload_left = None;
+        self.medpacks = 1;
+        self.heal_left = None;
         self.sprint = 1.0;
         self.winded = false;
     }
@@ -186,6 +194,7 @@ impl World {
         p.clicked |= input.fire && !p.input.fire;
         p.reload_pressed |= input.reload;
         p.jump_pressed |= input.jump;
+        p.heal_pressed |= input.heal;
         let select = input.select.or(p.input.select);
         p.input = Input { select, ..input };
         p.input_age = 0.0;
@@ -220,6 +229,7 @@ impl World {
         for i in 0..self.players.len() {
             if self.players[i].alive() {
                 self.walk(i, dt);
+                self.heal(i, dt);
                 self.handle_weapon(i, dt);
                 self.collect(i);
             } else {
@@ -232,6 +242,7 @@ impl World {
             p.clicked = false;
             p.reload_pressed = false;
             p.jump_pressed = false;
+            p.heal_pressed = false;
             p.input.select = None;
         }
     }
@@ -261,6 +272,7 @@ impl World {
                     yaw: p.yaw,
                     health: p.health,
                     weapon: p.weapon,
+                    healing: p.heal_left.is_some(),
                     kills: p.kills,
                     deaths: p.deaths,
                 })
@@ -274,6 +286,8 @@ impl World {
                     .map(|left| 1.0 - left / own.weapon.spec().reload),
                 respawn: (!own.alive()).then_some(own.respawn.max(0.0)),
                 sprint: own.sprint,
+                medpacks: own.medpacks,
+                healing: own.heal_left.map(|left| 1.0 - left / HEAL_TIME),
             },
         })
     }
@@ -291,6 +305,7 @@ impl World {
             clicked: false,
             reload_pressed: false,
             jump_pressed: false,
+            heal_pressed: false,
             pos: Vec2::ZERO,
             height: 0.0,
             rise: 0.0,
@@ -301,6 +316,8 @@ impl World {
             slots: [Slot::default(); 4],
             cooldown: 0.0,
             reload_left: None,
+            medpacks: 0,
+            heal_left: None,
             sprint: 1.0,
             winded: false,
             respawn: 0.0,
@@ -414,7 +431,8 @@ impl World {
                 pickups: &there,
                 pos: p.pos,
                 stand,
-                busy: p.reload_left.is_some(),
+                medpacks: p.medpacks,
+                busy: p.reload_left.is_some() || p.heal_left.is_some(),
                 yaw: p.yaw,
                 health: p.health,
                 weapon: p.weapon,
@@ -425,6 +443,7 @@ impl World {
             let input = brain.think(&senses, &mut self.rng, dt);
             p.clicked = input.fire && !p.input.fire;
             p.reload_pressed = input.reload;
+            p.heal_pressed = input.heal;
             p.input = input;
         }
     }
@@ -439,7 +458,7 @@ impl World {
         let down = p.input.duck && p.height <= self.map.ground(p.pos);
         let change = dt / DUCK_TIME;
         p.duck = (p.duck + if down { change } else { -change }).clamp(0.0, 1.0);
-        let creeping = p.duck > 0.5;
+        let creeping = p.duck > 0.5 || p.heal_left.is_some();
 
         let sprinting =
             p.input.sprint && !creeping && moving && walk.y > 0.0 && !p.winded && p.sprint > 0.0;
@@ -502,9 +521,28 @@ impl World {
         }
     }
 
+    fn heal(&mut self, i: usize, dt: f32) {
+        let p = &mut self.players[i];
+        if let Some(left) = p.heal_left {
+            p.heal_left = (left > dt).then_some(left - dt);
+            if p.heal_left.is_none() {
+                p.medpacks -= 1;
+                p.health = (p.health + HEALTH_PACK).min(MAX_HEALTH);
+                self.events.push(Event::Healed { by: p.id });
+            }
+        } else if p.heal_pressed && p.medpacks > 0 && p.health < MAX_HEALTH {
+            p.heal_left = Some(HEAL_TIME);
+            p.reload_left = None;
+            self.events.push(Event::Healing { by: p.id });
+        }
+    }
+
     fn handle_weapon(&mut self, i: usize, dt: f32) {
         let p = &mut self.players[i];
         p.cooldown = (p.cooldown - dt).max(0.0);
+        if p.heal_left.is_some() {
+            return;
+        }
         if let Some(choice) = p.input.select
             && choice != p.weapon
             && p.slots[choice.index()].owned
@@ -617,6 +655,8 @@ impl World {
         let (by, from) = (self.players[attacker].id, self.players[attacker].pos);
         let p = &mut self.players[victim];
         p.health = (p.health - damage).max(0.0);
+        // The pack is not used up, but it has to be done over.
+        p.heal_left = None;
         let id = p.id;
         self.events.push(Event::Hurt {
             victim: id,
@@ -646,9 +686,9 @@ impl World {
             }
             let taken = match pickup.kind {
                 PickupKind::Health => {
-                    let hurt = p.health < MAX_HEALTH;
-                    p.health = (p.health + HEALTH_PACK).min(MAX_HEALTH);
-                    hurt
+                    let room = p.medpacks < MAX_MEDPACKS;
+                    p.medpacks += u8::from(room);
+                    room
                 }
                 PickupKind::Ammo => {
                     let mut any = false;
@@ -899,7 +939,7 @@ mod tests {
     }
 
     #[test]
-    fn a_health_pack_heals_and_goes_away_for_a_while() {
+    fn a_med_pack_is_carried_until_there_is_no_room() {
         let (mut w, _, _) = duel();
         let index = w
             .map
@@ -909,11 +949,56 @@ mod tests {
             .unwrap();
         w.players[0].pos = w.map.pickups[index].pos;
         w.step(DT);
-        assert_eq!(w.pickups[index], 0.0, "a healthy player leaves it alone");
-        w.players[0].health = 20.0;
-        w.step(DT);
-        assert_eq!(w.players[0].health, 20.0 + HEALTH_PACK);
+        assert_eq!(w.players[0].medpacks, MAX_MEDPACKS);
         assert!(w.pickups[index] > 0.0);
+        w.pickups[index] = 0.0;
+        w.step(DT);
+        assert_eq!(w.players[0].medpacks, MAX_MEDPACKS);
+        assert_eq!(w.pickups[index], 0.0, "it stays for someone else");
+    }
+
+    #[test]
+    fn a_med_pack_takes_time_and_both_hands() {
+        let (mut w, a, _) = duel();
+        let yaw = crate::yaw_towards(Vec2::X);
+        let heal = Input {
+            yaw,
+            heal: true,
+            ..Input::default()
+        };
+        hold(&mut w, a, heal, 0.1);
+        assert_eq!(w.players[0].heal_left, None, "nothing to heal");
+        w.players[0].health = 20.0;
+        w.set_input(a, heal);
+        w.step(DT);
+        hold(&mut w, a, fire(yaw), HEAL_TIME - 0.2);
+        assert_eq!(w.players[0].health, 20.0);
+        assert_eq!(w.players[1].health, MAX_HEALTH, "shot while healing");
+        hold(&mut w, a, Input { yaw, ..heal }, 0.3);
+        assert_eq!(w.players[0].health, 20.0 + HEALTH_PACK);
+        assert_eq!(w.players[0].medpacks, 0);
+        let events = w.take_events();
+        assert!(events.contains(&Event::Healing { by: a }));
+        assert!(events.contains(&Event::Healed { by: a }));
+    }
+
+    #[test]
+    fn being_hit_interrupts_healing_but_keeps_the_pack() {
+        let (mut w, a, _) = duel();
+        w.players[0].health = 60.0;
+        w.set_input(
+            a,
+            Input {
+                heal: true,
+                ..Input::default()
+            },
+        );
+        w.step(DT);
+        assert!(w.players[0].heal_left.is_some());
+        w.hurt(0, 1, 10.0, Weapon::Pistol);
+        run(&mut w, HEAL_TIME + 0.5);
+        assert_eq!(w.players[0].health, 50.0);
+        assert_eq!(w.players[0].medpacks, 1);
     }
 
     /// Two players with a crate between them, right in front of the second.

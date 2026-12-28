@@ -22,6 +22,8 @@ pub struct Situation {
     pub speed: f32,
     pub reloading: bool,
     pub ducking: bool,
+    /// Using a med pack.
+    pub healing: bool,
     pub threat: Option<Threat>,
 }
 
@@ -42,6 +44,9 @@ pub enum Stimulus {
     Pickup,
     Bump,
     Jumped,
+    /// The needle goes in.
+    Jabbed,
+    Healed,
     Landed,
     /// Heard a shot or a bullet pass, `loudness` 0..1.
     Noise {
@@ -182,6 +187,14 @@ impl Mood {
                 f.pain *= 0.3;
             }
             Stimulus::Pickup => add(&mut f.relief, 1.0),
+            Stimulus::Jabbed => {
+                add(&mut f.pain, 0.55);
+                self.knock.y += 0.05;
+            }
+            Stimulus::Healed => {
+                f.pain = 0.0;
+                add(&mut f.relief, 1.2);
+            }
             Stimulus::Bump => {
                 add(&mut f.annoyance, 0.7);
                 add(&mut f.shock, 0.4);
@@ -295,6 +308,8 @@ impl Mood {
                 Vec2::new((at * 4.0).tanh() * 0.5, 0.0),
                 at.clamp(-1.2, 1.2) * 0.22,
             ),
+            // Down at the arm that has the needle in it.
+            None if now.healing => (Vec2::new(0.3, -0.5), 0.12),
             None if now.reloading => (Vec2::new(-0.12, -0.55), 0.0),
             None => {
                 // Idle scanning, held in steps the way real eyes jump.
@@ -337,7 +352,7 @@ impl Mood {
             teeth: (effort * 0.9 + pain * 0.7 + (fear - 0.45).max(0.0) * 1.2).clamp(0.0, 1.0),
             head: Vec3::new(
                 turn,
-                -tired * 0.08 + if now.reloading { -0.16 } else { 0.0 }
+                -tired * 0.08 + if now.reloading || now.healing { -0.16 } else { 0.0 }
                     // Hunched, with the chin on the chest.
                     - if now.ducking { 0.1 } else { 0.0 },
                 annoyance * 0.08 - joy * 0.06,
@@ -410,6 +425,7 @@ mod tests {
         speed: 0.0,
         reloading: false,
         ducking: false,
+        healing: false,
         threat: None,
     };
 
