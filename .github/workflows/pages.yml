@@ -37,7 +37,7 @@ jobs:
           path: |
             ~/.cargo/registry
             .tools
-            target/release
+            target/wasm-release
             target/wasm32-unknown-unknown/wasm-release
           key: build-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', '**/Cargo.toml') }}
           # Most dependencies are still the same after one of them changes.
