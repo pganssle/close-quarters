@@ -56,6 +56,10 @@ window.shell = (() => {
     return `${first} ${second}`;
   };
   $("name").value = query.get("name") || saved.get("name", "") || randomName();
+  $("rename").addEventListener("click", () => {
+    const old = $("name").value;
+    while ($("name").value === old) $("name").value = randomName();
+  });
   $("sensitivity").value = saved.get("sensitivity", 1);
   $("sensitivity").addEventListener("input", (e) => saved.set("sensitivity", e.target.value));
   const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -220,7 +224,8 @@ window.shell = (() => {
   })();
   $("menu").addEventListener("submit", (event) => {
     event.preventDefault();
-    if ($("join").disabled) return;
+    // Enter in the name field submits even what is hidden.
+    if ($("join").disabled || $("lobby").hidden) return;
     saved.set("name", $("name").value);
     sound.unlock();
     $("problem").textContent = "";
@@ -300,12 +305,24 @@ window.shell = (() => {
     $("problem").textContent = problem;
   }
 
+  /** Switches between the kinds of game and what multiplayer offers. */
+  function showLobby(open) {
+    $("lobby").hidden = !open;
+    $("modes").hidden = open;
+  }
+  $("multiplayer").addEventListener("click", () => {
+    $("problem").textContent = "";
+    showLobby(true);
+  });
+  // Going back from an invite declines it.
+  $("lobby-back").addEventListener("click", () => showMenu(""));
+
   function prepareMenu() {
+    showLobby(invited !== null);
     $("match-options").hidden = invited !== null;
     $("paste-invite").hidden = invited !== null;
-    $("wake").hidden = invited !== null;
     $("wake").disabled = Host === null;
-    $("campaign-options").hidden = invited !== null;
+    $("multiplayer").disabled = Host === null;
     $("campaign").disabled = Host === null;
     if (Host !== null) listMissions();
     $("reply-link").hidden = true;
@@ -440,7 +457,9 @@ window.shell = (() => {
     const free = playing() && document.pointerLockElement !== canvas;
     $("unlocked").hidden = !free;
     $("invite").hidden = !free || !net.hosting();
-    $("leave").hidden = net.running()?.mission === undefined;
+    const match = net.running() === null ? "Leave match" : "End match";
+    const story = net.running() === "tutorial" || net.running()?.mission !== undefined;
+    $("leave").textContent = story ? "Main menu" : match;
   }
   document.addEventListener("mousemove", (event) => {
     if (document.pointerLockElement === canvas) {
@@ -744,11 +763,12 @@ window.shell = (() => {
         // Those out of range stay visible at the rim.
         const fit = Math.min(1, (size / 2 - 12) / Math.max(1, Math.hypot(dx, dz)));
         c.globalAlpha = blips[i + 2];
-        const kind = blips[i + 3]; // 0 enemy, 1 friend, 2 goal.
-        c.fillStyle = c.strokeStyle = ["#ff4a3a", "#6fe0c0", "#ffb347"][kind];
+        const kind = blips[i + 3]; // 0 enemy, 1 friend, 2 goal, 3 ammunition.
+        c.fillStyle = c.strokeStyle = ["#ff4a3a", "#6fe0c0", "#ffb347", "#f1ead0"][kind];
         c.lineWidth = 4;
         c.beginPath();
-        c.arc(dx * fit, dz * fit, kind === 2 ? 11 : 8, 0, 7);
+        if (kind === 3) c.rect(dx * fit - 4, dz * fit - 4, 8, 8);
+        else c.arc(dx * fit, dz * fit, kind === 2 ? 11 : 8, 0, 7);
         if (kind === 2) c.stroke();
         else c.fill();
       }

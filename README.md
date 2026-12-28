@@ -47,7 +47,8 @@ there the invites and replies are codes to paste rather than links to open.
 
 ## Playing together
 
-1. Start a game and press Esc. Send the invite link to one player.
+1. Start a game under Multiplayer and press Esc. Send the invite link to one
+   player.
 2. They open it and send back their reply link.
 3. Open the reply in the browser that runs the game, or paste it there.
 

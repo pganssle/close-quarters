@@ -22,7 +22,7 @@
     <div id="objective" role="status"></div>
     <div id="note"></div>
   </div>
-  <div id="clock"><span id="time"></span> <span id="map"></span></div>
+  <div id="clock"><span id="time"></span> <span id="map"></span> <span id="way-out">Esc for menu</span></div>
   <canvas id="radar" width="320" height="320" aria-hidden="true"></canvas>
   <ol id="feed"></ol>
   <div id="link" role="status"><div id="link-title"></div><div id="link-line"></div></div>
@@ -46,7 +46,7 @@
   <div id="unlocked">
     <p>Click to take control</p>
     <button type="button" class="open-settings">Settings</button>
-    <button type="button" id="leave" hidden>Main menu</button>
+    <button type="button" id="leave">Main menu</button>
   </div>
 </div>
 
@@ -154,24 +154,32 @@
   <h1>Close Quarters</h1>
   <p id="intro">Get our wounded soldiers home.</p>
   <label for="name">Name</label>
-  <input id="name" maxlength="16" autocomplete="off" spellcheck="false" required>
+  <div class="copy">
+    <input id="name" maxlength="16" autocomplete="off" spellcheck="false" required>
+    <button type="button" id="rename">New name</button>
+  </div>
   <button type="button" id="design" disabled>Change avatar</button>
-  <div id="campaign-options">
+  <div id="modes">
     <button type="button" id="campaign" disabled>Campaign</button>
     <label hidden>Mission <select id="mission-choice"></select></label>
+    <button type="button" id="multiplayer" disabled>Multiplayer</button>
+    <button type="button" id="wake" disabled>Tutorial</button>
   </div>
-  <fieldset id="match-options">
-    <label>Map <select id="map-choice"><option value="0">Warehouse<option value="1">Garden<option value="2">Rooftops</select></label>
-    <label>Fill with bots up to <select id="players"><option value="0">No bots<option>2<option>3<option>4<option selected>5<option>6<option>8<option>12</select></label>
-    <label>Match length <select id="minutes"><option value="3">3 minutes<option value="6" selected>6 minutes<option value="12">12 minutes</select></label>
-  </fieldset>
-  <button type="submit" id="join" disabled>Loading…</button>
-  <button type="button" id="wake" disabled>Tutorial</button>
-  <input id="reply-link" aria-label="Your reply link" readonly hidden>
-  <div id="paste-invite">
-    <label for="invite-code">Or join with an invite</label>
-    <div class="copy"><input id="invite-code" autocomplete="off" spellcheck="false" placeholder="Paste it here"><button type="button" id="use-invite">Join</button></div>
-  </div>
+  <section id="lobby" aria-labelledby="lobby-title" hidden>
+    <h2 id="lobby-title">Multiplayer</h2>
+    <fieldset id="match-options">
+      <label>Map <select id="map-choice"><option value="0">Warehouse<option value="1">Garden<option value="2">Rooftops</select></label>
+      <label>Fill with bots up to <select id="players"><option value="0">No bots<option>2<option>3<option>4<option selected>5<option>6<option>8<option>12</select></label>
+      <label>Match length <select id="minutes"><option value="3">3 minutes<option value="6" selected>6 minutes<option value="12">12 minutes</select></label>
+    </fieldset>
+    <button type="submit" id="join" disabled>Loading…</button>
+    <input id="reply-link" aria-label="Your reply link" readonly hidden>
+    <div id="paste-invite">
+      <label for="invite-code">Or join with an invite</label>
+      <div class="copy"><input id="invite-code" autocomplete="off" spellcheck="false" placeholder="Paste it here"><button type="button" id="use-invite">Join</button></div>
+    </div>
+    <button type="button" id="lobby-back">Back</button>
+  </section>
   <p id="problem" role="alert"></p>
   <button type="button" class="open-settings">Settings</button>
   <button type="button" id="open-credits">Credits</button>

@@ -115,7 +115,6 @@ canvas { display: block; outline: none; }
 #menu #join:disabled { opacity: .5; cursor: progress; }
 :is(#menu, .panel) :focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
 #menu #problem { color: var(--bad); margin: 14px 0; min-height: 1.4em; }
-#wake { margin-top: 8px; }
 #dark { position: fixed; inset: 0; background: #000; opacity: 0; pointer-events: none; transition: opacity 2.5s; }
 #dark.shut { opacity: 1; }
 .tutorial #clock, .tutorial #link, .tutorial #condition, .tutorial #feed, .tutorial #announcement, .tutorial #slots li:not(.owned) { display: none; }
@@ -132,10 +131,13 @@ canvas { display: block; outline: none; }
 #speech { left: 50%; bottom: 36px; translate: -50%; width: max-content; max-width: min(46vw, 620px);
   padding: 8px 16px 10px; background: #0b1114d9; font-size: 1.45rem; line-height: 1.25; text-align: center; text-wrap: balance; }
 #speaker { display: block; font-size: 1.05rem; font-weight: 700; color: var(--vital); }
-#campaign-options { margin-top: 12px; }
-#campaign-options button { width: 100%; }
-#campaign-options label { display: flex; align-items: center; justify-content: space-between; margin-top: 6px; }
-#campaign-options select { background: #1a2428; color: var(--ink); padding: 6px 8px; font-size: 1rem; }
+#modes button, #lobby > button { width: 100%; margin-top: 12px; }
+#modes label { display: flex; align-items: center; justify-content: space-between; margin-top: 6px; }
+#modes select { background: #1a2428; color: var(--ink); padding: 6px 8px; font-size: 1rem; }
+#lobby { margin-top: 24px; }
+#lobby h2 { margin: 0; font-size: 1.5rem; }
+#way-out { color: var(--dim); margin-left: 8px; }
+#rename { flex: none; }
 #match-options { border: 0; margin: 16px 0 0; padding: 0; }
 #match-options label { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
 #match-options select { background: #1a2428; color: var(--ink); padding: 6px 8px; font-size: 1rem; }
