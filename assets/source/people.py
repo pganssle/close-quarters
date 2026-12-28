@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.12"
-# dependencies = ["numpy", "pillow"]
+# dependencies = ["numpy", "pillow", "scipy"]
 # ///
 """Packs the parts of MakeHuman that the game uses.
 
@@ -20,6 +20,7 @@ from typing import Final, NamedTuple
 
 import numpy as np
 from PIL import Image, ImageFilter
+from scipy import ndimage
 
 HERITAGES: Final = ("caucasian", "african", "asian")
 AGES: Final = ("young", "old")
@@ -505,6 +506,35 @@ def gray_with_alpha(source: pathlib.Path, target: pathlib.Path, size: int, mean:
     Image.fromarray((result * 255).astype(np.uint8)).save(target, quality=82)
 
 
+def even_strands(source: pathlib.Path, target: pathlib.Path) -> None:
+    """Hair that takes its colour from the material.
+
+    The pictures have highlights and shadows painted in, and most are very
+    dark. Only the strands are kept, with the same contrast everywhere.
+    """
+    image = Image.open(source).convert("RGBA").resize((1024, 1024), Image.Resampling.LANCZOS)
+    pixels = np.asarray(image, float) / 255
+    alpha = pixels[..., 3]
+    gray = pixels[..., :3] @ [0.3, 0.59, 0.11]
+    weight = alpha + 1e-4
+
+    def around(values: np.ndarray, reach: float) -> np.ndarray:
+        blurred = ndimage.gaussian_filter(values * weight, reach)
+        return blurred / ndimage.gaussian_filter(weight, reach)
+
+    broad = around(gray, 24)
+    detail = gray - broad
+    contrast = np.maximum(np.sqrt(around(detail**2, 40)), 0.012)
+    middle = np.average(broad, weights=weight)
+    spread = max(np.sqrt(np.average((broad - middle) ** 2, weights=weight)), 0.01)
+    gray = 0.56 + 0.16 * np.clip(detail / contrast, -2.4, 2.4) + 0.06 * np.tanh((broad - middle) / spread)
+    gray = np.where(alpha > 0.05, np.clip(gray, 0.05, 1), 0.56)
+    result = (np.stack([gray, gray, gray, alpha], axis=-1) * 255).astype(np.uint8)
+    Image.fromarray(result).save(target, quality=85)
+    strands = Image.fromarray(result[..., 0]).resize((512, 512), Image.Resampling.LANCZOS)
+    normals_from(strands, 2.5).save(target.with_name(f"{target.stem}_normal.jpg"), quality=80)
+
+
 def write_textures(pack: pathlib.Path, assets: pathlib.Path) -> None:
     people = assets / "people"
     for name in SKINS:
@@ -514,7 +544,7 @@ def write_textures(pack: pathlib.Path, assets: pathlib.Path) -> None:
     normals_from(reference, 9.0).save(people / "skin_normal.jpg", quality=85)
     for name in HAIR:
         (source,) = (pack / "hair" / name).glob("*_diffuse.png")
-        gray_with_alpha(source, people / f"{name}.webp", 1024, 0.62)
+        even_strands(source, people / f"{name}.webp")
     for name in BROWS:
         gray_with_alpha(pack / "eyebrows" / name / f"{name}.png", people / f"{name}.webp", 256, 0.7)
     gray_with_alpha(pack / "eyelashes/eyelashes01/eyelashes01.png", people / "lashes.webp", 256, 0.5)

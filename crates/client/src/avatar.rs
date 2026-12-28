@@ -12,7 +12,7 @@ use bevy::{
 };
 use face::{
     Expression, Look,
-    model::{self, Cut, Item, Kit, Shape},
+    model::{self, Cut, Hairline, Item, Kit, Shape},
 };
 use std::f32::consts::PI;
 
@@ -38,6 +38,7 @@ pub enum Part {
     Skin,
     Wounds,
     Beard,
+    Hairline,
     Hair,
     Brows,
     Lashes,
@@ -53,10 +54,11 @@ pub enum Part {
     },
 }
 
-const PARTS: [Part; 13] = [
+const PARTS: [Part; 14] = [
     Part::Skin,
     Part::Wounds,
     Part::Beard,
+    Part::Hairline,
     Part::Hair,
     Part::Brows,
     Part::Lashes,
@@ -90,6 +92,7 @@ pub struct Person {
     face: Cut,
     beard: Cut,
     hair: Option<(Item, Cut)>,
+    hairline: Option<Hairline>,
     brows: Cut,
     lashes: Cut,
     outfit: Cut,
@@ -101,14 +104,16 @@ impl Person {
     fn new(kit: &Kit, look: Look) -> Self {
         let outfit = look.outfit as usize;
         let rest = kit.person(&look);
+        let hair = hair_of(&look);
         Self {
             look,
+            hairline: hair.map(|hair| kit.hairline(hair, &rest)),
             waist: model::WAIST * kit.eye_height(&rest),
             rest,
             skin: kit.bare_skin(outfit, FLOOR, true),
             face: kit.bare_skin(outfit, -0.13, true),
             beard: kit.beard_skin(look.beard),
-            hair: hair_of(&look).map(|hair| (hair, kit.cut(hair, FLOOR))),
+            hair: hair.map(|hair| (hair, kit.cut(hair, FLOOR))),
             brows: kit.cut(Item::Brows(look.brows as usize), FLOOR),
             lashes: kit.cut(Item::Lashes, FLOOR),
             outfit: kit.cut(Item::Outfit(outfit), FLOOR),
@@ -133,6 +138,11 @@ impl Person {
                 .as_ref()
                 .map(|(hair, cut)| kit.worn(*hair, cut, mesh))
                 .unwrap_or_default(),
+            Part::Hairline => self
+                .hairline
+                .as_ref()
+                .map(|line| kit.short_hairs(line, mesh, self.look.hair_rgb()))
+                .unwrap_or_default(),
             Part::Brows => kit.worn(Item::Brows(self.look.brows as usize), &self.brows, mesh),
             Part::Lashes => kit.worn(Item::Lashes, &self.lashes, mesh),
             Part::Outfit => {
@@ -154,6 +164,7 @@ fn material(part: Part, fabric: &Fabric) -> Option<&Handle<StandardMaterial>> {
         Part::Skin => &fabric.skin,
         Part::Beard => &fabric.beard,
         Part::Hair => &fabric.hair,
+        Part::Hairline => &fabric.hairline,
         Part::Brows => &fabric.brows,
         Part::Lashes => &fabric.lashes,
         Part::Outfit => &fabric.outfit,

@@ -191,6 +191,11 @@ fn spawn(
         let shape = kit.worn(hair, &kit.cut(hair, all), &head);
         parts.push((None, shape, &fabric.hair));
     }
+    if let Some(hair) = hair_of(&look) {
+        let line = kit.hairline(hair, &head);
+        let shape = kit.short_hairs(&line, &head, look.hair_rgb());
+        parts.push((None, shape, &fabric.hairline));
+    }
     if look.beard > 0 {
         let cut = kit.beard_skin(look.beard);
         let shape = kit.beard(&cut, &head, look.beard, look.hair_rgb());

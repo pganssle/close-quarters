@@ -461,6 +461,73 @@ impl Kit {
         })
     }
 
+    /// Where the skin around a hairstyle grows short hairs. Without them,
+    /// the hair would end in a hard edge, like that of a wig.
+    pub fn hairline(&self, hair: Item, mesh: &[Vec3]) -> Hairline {
+        let piece = &self.pieces[hair.index()];
+        let strands = fit(piece, mesh);
+        let near: Vec<Vec3> = piece
+            .corners
+            .triangles
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .flat_map(|t| {
+                let [a, b, c] = t.map(|i| strands[piece.corners.vertices[i as usize] as usize]);
+                [a, (a + b) / 2.0, (b + c) / 2.0, (c + a) / 2.0]
+            })
+            .collect();
+        let mut density = vec![0.0; self.average.len()];
+        for v in &self.skin.vertices {
+            let v = *v as usize;
+            let grows = scalp(self.average[v]);
+            if grows > 0.0 && density[v] == 0.0 {
+                let distance = near
+                    .iter()
+                    .map(|p| p.distance_squared(mesh[v]))
+                    .fold(f32::INFINITY, f32::min)
+                    .sqrt();
+                density[v] = grows * smoothstep(0.015, 0.003, distance);
+            }
+        }
+        let cut = Cut::new(&self.skin, |triangle| {
+            triangle.iter().any(|v| density[*v as usize] > 0.02)
+        });
+        let density = cut.vertices.iter().map(|v| density[*v as usize]).collect();
+        Hairline { cut, density }
+    }
+
+    pub fn short_hairs(&self, line: &Hairline, mesh: &[Vec3], color: Vec3) -> Shape {
+        const LAYERS: usize = 6;
+        const LENGTH: f32 = 0.005;
+        let base = line.cut.shape(|v| mesh[v as usize]);
+        let mut shape = Shape::default();
+        for layer in 0..LAYERS {
+            let out = (layer + 1) as f32 / LAYERS as f32;
+            let first = shape.positions.len() as u32;
+            for (i, corner) in line.cut.corners.iter().enumerate() {
+                let density = line.density[*corner as usize];
+                let normal = Vec3::from(base.normals[i]);
+                // Combed back.
+                let lean = Vec3::new(0.0, 0.5, -0.9) * out;
+                let grow = LENGTH * density * out;
+                let p = Vec3::from(base.positions[i]) + (normal * 0.6 + lean) * grow;
+                shape.positions.push((p + normal * 0.0002).to_array());
+                let [u, v] = base.uvs[i];
+                shape.uvs.push([u * 12.0, v * 28.5]);
+                shape.colors.push(
+                    (color * 0.75)
+                        .extend(density * (2.4 - out * 1.4))
+                        .to_array(),
+                );
+            }
+            shape.normals.extend_from_slice(&base.normals);
+            shape.tangents.extend_from_slice(&base.tangents);
+            shape.indices.extend(base.indices.iter().map(|i| i + first));
+        }
+        shape
+    }
+
     /// An item as worn on the given mesh.
     pub fn worn(&self, item: Item, cut: &Cut, mesh: &[Vec3]) -> Shape {
         let piece = &self.pieces[item.index()];
@@ -597,6 +664,13 @@ impl Piece {
     }
 }
 
+/// The skin at the edge of a hairstyle.
+pub struct Hairline {
+    cut: Cut,
+    /// How much grows at each of the cut's vertices, 0..1.
+    density: Vec<f32>,
+}
+
 /// The part of a mesh that is drawn.
 pub struct Cut {
     /// Numbers of the vertices in the whole mesh.
@@ -724,6 +798,16 @@ fn complexion(p: Vec3, pose: &Expression) -> Vec3 {
         bruise * front * smoothstep(0.25, 0.6, pose.blood) * 0.95,
     );
     color
+}
+
+/// Whether a point on an average head can have hair, 0..1.
+fn scalp(p: Vec3) -> f32 {
+    let x = p.x.abs();
+    let temples = smoothstep(0.045, 0.068, x);
+    let back = smoothstep(-0.01, -0.05, p.z);
+    let lowest = 0.045 - temples * 0.045 - back * 0.07;
+    let ears = smoothstep(0.070, 0.076, x) * smoothstep(0.040, 0.030, p.y);
+    smoothstep(lowest, lowest + 0.015, p.y) * (1.0 - ears)
 }
 
 /// Where hair grows on an average face, 0..1.
@@ -926,6 +1010,21 @@ mod tests {
         }
         assert!(beard_density(Vec3::new(0.0, -0.09, 0.09), 4) > 0.9);
         assert!(beard_density(Vec3::new(0.0, -0.09, 0.09), 2) < 0.05);
+    }
+
+    #[test]
+    fn hairlines_stay_off_the_face() {
+        let kit = kit();
+        let person = kit.person(&Look::random(1));
+        for style in 0..HAIRSTYLES {
+            let line = kit.hairline(Item::Hair(style), &person);
+            assert!(!line.cut.is_empty(), "{style}");
+            for (v, density) in std::iter::zip(&line.cut.vertices, &line.density) {
+                let at = kit.average[*v as usize];
+                let face = at.z > 0.03 && at.y < 0.03 && at.x.abs() < 0.05;
+                assert!(!face || *density < 0.01, "{style} {at}");
+            }
+        }
     }
 
     #[test]

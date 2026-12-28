@@ -37,6 +37,18 @@ const HAIR: [(&str, &[u8]); HAIRSTYLES] = photos![
     "ponytail01.webp",
     "braid01.webp",
 ];
+const HAIR_NORMAL: [(&str, &[u8]); HAIRSTYLES] = photos![
+    "short01_normal.jpg",
+    "short02_normal.jpg",
+    "short03_normal.jpg",
+    "short04_normal.jpg",
+    "afro01_normal.jpg",
+    "bob01_normal.jpg",
+    "bob02_normal.jpg",
+    "long01_normal.jpg",
+    "ponytail01_normal.jpg",
+    "braid01_normal.jpg",
+];
 const BROW: [(&str, &[u8]); BROWS] = photos![
     "eyebrow001.webp",
     "eyebrow002.webp",
@@ -99,6 +111,7 @@ pub fn setup(mut commands: Commands) {
 pub struct Fabric {
     pub skin: Handle<StandardMaterial>,
     pub hair: Handle<StandardMaterial>,
+    pub hairline: Handle<StandardMaterial>,
     pub brows: Handle<StandardMaterial>,
     pub lashes: Handle<StandardMaterial>,
     pub beard: Handle<StandardMaterial>,
@@ -162,12 +175,19 @@ impl People {
             }),
             // The pictures of hair are grey, of about medium brightness.
             hair: materials.add(if look.hair > 0 {
-                strands(
-                    texture(HAIR[look.hair as usize - 1], true),
-                    hair_color * 1.6,
-                )
+                let style = look.hair as usize - 1;
+                StandardMaterial {
+                    normal_map_texture: Some(texture(HAIR_NORMAL[style], false)),
+                    reflectance: 0.1,
+                    perceptual_roughness: 0.62,
+                    ..strands(texture(HAIR[style], true), hair_color * 2.0)
+                }
             } else {
                 default()
+            }),
+            hairline: materials.add(StandardMaterial {
+                alpha_mode: AlphaMode::Blend,
+                ..photo(texture(OTHER[2], false), 0.8)
             }),
             brows: materials.add(StandardMaterial {
                 alpha_mode: AlphaMode::Blend,
