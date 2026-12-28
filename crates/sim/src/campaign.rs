@@ -186,7 +186,8 @@ pub enum Do {
     /// Vale loses or regains the connection to dispatch, which cuts off
     /// whoever is speaking.
     Radio(bool),
-    /// From here on, failing leads back to this moment.
+    /// From here on, failing leads back to this moment. Dying still leads back
+    /// to the beginning.
     Checkpoint,
     Fail(&'static str),
     Win,

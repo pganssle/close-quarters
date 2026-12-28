@@ -203,7 +203,9 @@ export class Feed {
     if (!alive) {
       if (state.failure) this.hush();
       const why = state.failure ? `${state.failure}. ` : "";
-      this.#status("Link lost", `${why}Restoring link… ${Math.ceil(state.respawn)}`, "lost");
+      // Whoever dies on a mission has to start over.
+      const next = state.mission && !state.failure ? "Restarting mission…" : "Restoring link…";
+      this.#status("Link lost", `${why}${next} ${Math.ceil(state.respawn)}`, "lost");
     } else if (this.#find("link").dataset.state === "connecting" && now - this.#since > CONNECT_TIME) {
       this.#status("Patient connected", "", "up");
     }

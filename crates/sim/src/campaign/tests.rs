@@ -244,29 +244,6 @@ fn the_long_way_home_can_be_completed() {
 }
 
 #[test]
-fn dying_on_the_roof_starts_the_call_over() {
-    let mut player = play(2);
-    player.follow_until(240, |p| p.objective() == "Hold the roof");
-    let mut ticks = 0;
-    while player.now.own.respawn.is_none() {
-        player.act(Input::default());
-        ticks += 1;
-        assert!(ticks < 180 * SECOND, "nobody attacks");
-    }
-    while player.now.own.respawn.is_some() {
-        player.follow();
-    }
-    assert_eq!(player.objective(), "Hold the roof");
-    assert!(player.position("Wave 1").is_none());
-    let phone = tile_center(IVec2::new(8, 1));
-    assert!(player.me().pos.distance(phone) < 1.5);
-    let before = player.events.len();
-    player.follow_until(240, Player::finished);
-    let answer = |e: &&Event| matches!(e, Event::Sound { name, .. } if name == "ring");
-    assert!(player.events[before..].iter().filter(answer).count() >= 9);
-}
-
-#[test]
 fn lost_property_can_be_completed() {
     let mut player = play(3);
     player.follow_until(300, Player::finished);
@@ -278,21 +255,11 @@ fn lost_property_can_be_completed() {
 }
 
 #[test]
-fn dying_in_the_cage_leads_back_to_the_first_number() {
+fn dying_in_the_cage_restarts_the_mission() {
     let mut player = play(3);
     player.follow_until(300, |p| p.objective() == "Hold the door");
-    let mut ticks = 0;
-    while player.now.own.respawn.is_none() {
-        player.act(Input::default());
-        ticks += 1;
-        assert!(ticks < 180 * SECOND, "nobody attacks");
-    }
-    while player.now.own.respawn.is_some() {
-        player.follow();
-    }
-    assert_eq!(player.objective(), "Hold the door");
-    assert!(player.position("Door 1").is_none());
-    player.follow_until(300, Player::finished);
+    die(&mut player, 3, None);
+    player.follow_until(400, Player::finished);
 }
 
 #[test]
@@ -380,6 +347,39 @@ fn the_weigh_station_is_a_second_chance_to_stop_saye() {
     assert!((14.0..20.0).contains(&player.column("Saye")));
 }
 
+/// Dies at a place, and checks that everything starts over.
+fn die(player: &mut Player, mission: usize, place: Option<Vec2>) {
+    assert!(player.checkpoints() > 0);
+    let first = player.events.iter().find_map(|e| match e {
+        Event::Said { text, .. } => Some(text.clone()),
+        _ => None,
+    });
+    let first = first.unwrap();
+    let mut ticks = 0;
+    while player.now.own.respawn.is_none() {
+        match place {
+            Some(at) if player.me().pos.distance(at) > 0.3 => player.walk_to(at),
+            _ => player.act(Input::default()),
+        }
+        ticks += 1;
+        assert!(ticks < 180 * SECOND, "nobody attacks");
+    }
+    while player.now.own.respawn.is_some() {
+        player.act(Input::default());
+    }
+    assert!(player.is_in(MISSIONS[mission].start));
+    assert_eq!(player.me().health, crate::MAX_HEALTH);
+    player.follow_until(60, |p| p.heard(&first) == 2);
+}
+
+#[test]
+fn dying_on_the_roof_restarts_the_mission() {
+    let mut player = play(2);
+    player.follow_until(240, |p| p.objective() == "Hold the roof");
+    die(&mut player, 2, None);
+    player.follow_until(400, Player::finished);
+}
+
 #[test]
 fn failing_to_stop_saye_leads_back_to_the_gatehouse() {
     let mut player = play(4);
@@ -443,27 +443,13 @@ fn a_bank_of_switches_takes_soldiers_out_of_the_fight() {
 }
 
 #[test]
-fn dying_on_the_gallery_brings_the_reserve_back() {
+fn dying_on_the_gallery_restarts_the_mission() {
     let mut player = play(5);
     player.follow_until(400, |p| p.position("Reserve 1").is_some());
     // Out in the open, instead of at the stairs.
     let railing = tile_center(IVec2::new(9, 3));
-    let mut ticks = 0;
-    while player.now.own.respawn.is_none() {
-        if player.me().pos.distance(railing) > 0.3 {
-            player.walk_to(railing);
-        } else {
-            player.act(Input::default());
-        }
-        ticks += 1;
-        assert!(ticks < 180 * SECOND, "nobody attacks");
-    }
-    while player.now.own.respawn.is_some() {
-        player.follow();
-    }
-    assert_eq!(player.objective(), "Draw them up the stairs");
-    assert_eq!(player.position("Reserve 1"), None);
-    player.follow_until(300, |p| p.control() == Some("Return control"));
+    die(&mut player, 5, Some(railing));
+    player.follow_until(600, |p| p.control() == Some("Return control"));
 }
 
 #[test]

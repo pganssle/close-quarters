@@ -1,5 +1,5 @@
 //! Carries out a mission of the campaign: watches for its beats, tells the
-//! cast what to do, and goes back to the last checkpoint after a failure.
+//! cast what to do, and goes back after a failure.
 
 use super::{Player, RESPAWN_DELAY, World};
 use crate::{
@@ -41,6 +41,9 @@ const NOISE_INTERVAL: f32 = 2.6;
 pub(super) struct Stage {
     pub mission: &'static Mission,
     script: Script,
+    /// The beginning, which is where dying leads back to.
+    start: Option<Box<Saved>>,
+    /// The last checkpoint, for other failures.
     saved: Option<Box<Saved>>,
     /// Whether a checkpoint has just been reached.
     reached: bool,
@@ -136,6 +139,7 @@ impl Stage {
                 lines: VecDeque::new(),
                 speaking: 0.0,
             },
+            start: None,
             saved: None,
             reached: false,
             told: HashSet::new(),
@@ -243,7 +247,7 @@ impl World {
     }
 
     /// Whether time passes. It stands still until the player is there, and
-    /// after a failure, until the last checkpoint is restored.
+    /// after a failure, until the link is back.
     pub(super) fn on_stage(&mut self, dt: f32) -> bool {
         let Some(mut stage) = self.stage.take() else {
             return true;
@@ -251,6 +255,7 @@ impl World {
         let mut running = self.patient().is_some();
         if running && stage.saved.is_none() {
             self.save(&mut stage);
+            stage.start = stage.saved.clone();
         }
         if let Some((_, left)) = &mut stage.failed {
             *left -= dt;
@@ -305,6 +310,10 @@ impl World {
     }
 
     fn restore(&mut self, stage: &mut Stage) {
+        if self.patient().is_some_and(|p| !p.alive()) {
+            stage.saved = stage.start.clone();
+            stage.told.clear();
+        }
         let Some(saved) = stage.saved.clone() else {
             return;
         };

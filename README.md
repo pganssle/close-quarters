@@ -23,7 +23,8 @@ You'll have to watch their back yourself.
 ## Campaign
 
 Get Corporal Ren Vale through six missions, from the armoury to the exchange.
-The browser remembers which one you have reached.
+The browser remembers which one you have reached. Dying restarts the mission,
+while other failures lead back to the last checkpoint.
 
 The [story bible](docs/story-bible.md) and the [mission outlines](docs/campaign.md)
 contain spoilers. The missions themselves are data, in
