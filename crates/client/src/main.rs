@@ -3,6 +3,7 @@
 //! The page around the canvas (HUD, menu, sound, input, connections) lives in
 //! `web/shell.js`; see [`shell`] for the boundary.
 
+mod air;
 mod assets;
 mod avatar;
 mod game;
@@ -32,7 +33,14 @@ fn main() {
         .init_resource::<game::Game>()
         .add_systems(
             Startup,
-            (people::setup, scenery::load, scenery::setup, avatar::setup).chain(),
+            (
+                people::setup,
+                scenery::load,
+                scenery::setup,
+                air::setup,
+                avatar::setup,
+            )
+                .chain(),
         )
         .add_systems(
             Update,
@@ -40,9 +48,11 @@ fn main() {
                 game::receive,
                 game::send,
                 scenery::rebuild,
+                air::change,
                 scenery::show_pickups,
                 others::update,
                 avatar::update,
+                air::update,
                 game::radar,
                 game::report,
             )

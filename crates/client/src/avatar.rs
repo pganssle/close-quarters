@@ -77,6 +77,18 @@ pub struct MainCamera;
 #[derive(Component)]
 pub struct Drop(usize);
 
+/// A piece of the headset that holds the camera in front of the face.
+#[derive(Component, Clone, Copy, PartialEq)]
+pub enum Mount {
+    /// Sits over the left ear.
+    Pod,
+    Light,
+    /// From the pod to the joint, and from there to below the camera.
+    Upper,
+    Joint,
+    Lower,
+}
+
 #[derive(Component)]
 pub struct MuzzleLight;
 
@@ -88,6 +100,8 @@ pub struct Person {
     look: Look,
     rest: Vec<Vec3>,
     waist: f32,
+    /// Of half the head.
+    width: f32,
     skin: Cut,
     face: Cut,
     beard: Cut,
@@ -109,6 +123,7 @@ impl Person {
             look,
             hairline: hair.map(|hair| kit.hairline(hair, &rest)),
             waist: model::WAIST * kit.eye_height(&rest),
+            width: kit.half_width(&rest),
             rest,
             skin: kit.bare_skin(outfit, FLOOR, true),
             face: kit.bare_skin(outfit, -0.13, true),
@@ -267,6 +282,19 @@ pub fn setup(
         ..default()
     });
     let drop = meshes.add(Sphere::new(1.0));
+    let pod = meshes.add(Capsule3d::new(0.5, 0.9));
+    let rod = meshes.add(Cylinder::new(1.0, 1.0));
+    let plastic = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.055, 0.06, 0.065),
+        perceptual_roughness: 0.42,
+        reflectance: 0.5,
+        ..default()
+    });
+    let led = materials.add(StandardMaterial {
+        base_color: Color::BLACK,
+        emissive: LinearRgba::rgb(0.2, 5.0, 3.2),
+        ..default()
+    });
     let both = RenderLayers::from_layers(&[0, 1]);
     commands
         .spawn((Rig, Transform::default(), Visibility::default()))
@@ -285,6 +313,22 @@ pub fn setup(
                     bevy::camera::visibility::NoFrustumCulling,
                 ));
             }
+            for (part, mesh, material) in [
+                (Mount::Pod, &pod, &plastic),
+                (Mount::Light, &drop, &led),
+                (Mount::Upper, &rod, &plastic),
+                (Mount::Joint, &drop, &plastic),
+                (Mount::Lower, &rod, &plastic),
+            ] {
+                rig.spawn((
+                    part,
+                    SELF,
+                    Mesh3d(mesh.clone()),
+                    MeshMaterial3d(material.clone()),
+                    Transform::from_scale(Vec3::ZERO),
+                    bevy::camera::visibility::NoFrustumCulling,
+                ));
+            }
             for i in 0..DROPS {
                 rig.spawn((
                     Drop(i),
@@ -300,6 +344,7 @@ pub fn setup(
                 // Walls and people can get between the camera and the avatar.
                 // Whatever is that close is left out.
                 lens(CAMERA_DISTANCE),
+                DistanceFog::default(),
                 bevy::core_pipeline::tonemapping::Tonemapping::AcesFitted,
                 Transform::from_xyz(0.0, 0.0, CAMERA_DISTANCE)
                     .looking_at(Vec3::new(0.0, -0.018, 0.0), Vec3::Y),
@@ -324,6 +369,7 @@ pub fn setup(
                     ..default()
                 },
                 RenderTarget::from(picture),
+                DistanceFog::default(),
                 Msaa::Off,
                 bevy::core_pipeline::tonemapping::Tonemapping::AcesFitted,
                 Projection::from(PerspectiveProjection {
@@ -428,6 +474,7 @@ pub fn update(
         Query<(&Drop, &mut Transform)>,
         Placed<FarLight>,
         Placed<MainCamera>,
+        Query<(&Mount, &mut Transform)>,
     )>,
     mut lights: ParamSet<(
         Single<&mut PointLight, With<MuzzleLight>>,
@@ -484,6 +531,35 @@ pub fn update(
         *transform = Transform::from_translation(at).with_scale(Vec3::new(0.8, 1.15, 0.7) * size);
     }
 
+    let head = Quat::from_euler(EulerRot::YXZ, pose.head.x, -pose.head.y, -pose.head.z);
+    let eyes = (kit.eye(&mesh, true) + kit.eye(&mesh, false)) / 2.0;
+    let ear = eyes + head * Vec3::new(person.width + 0.004, 0.004, -0.062);
+    let hinge = ear + head * Vec3::new(0.008, -0.004, 0.016);
+    let joint = hinge + head * Vec3::new(0.022, -0.045, 0.13);
+    let lens = Vec3::new(0.05, -0.17, CAMERA_DISTANCE - 0.12);
+    let rod = |from: Vec3, to: Vec3, thick: f32| {
+        Transform::from_translation((from + to) / 2.0)
+            .with_rotation(Quat::from_rotation_arc(
+                Vec3::Y,
+                (to - from).normalize_or(Vec3::Y),
+            ))
+            .with_scale(Vec3::new(thick, from.distance(to), thick))
+    };
+    for (part, mut transform) in &mut placed.p5() {
+        *transform = match part {
+            Mount::Pod => Transform::from_translation(ear)
+                .with_rotation(head * Quat::from_rotation_x(0.35))
+                .with_scale(Vec3::new(0.017, 0.027, 0.030)),
+            Mount::Light => {
+                Transform::from_translation(ear + head * Vec3::new(0.007, 0.012, 0.010))
+                    .with_scale(Vec3::splat(0.0021))
+            }
+            Mount::Upper => rod(hinge, joint, 0.0030),
+            Mount::Joint => Transform::from_translation(joint).with_scale(Vec3::splat(0.0052)),
+            Mount::Lower => rod(joint, lens, 0.0026),
+        };
+    }
+
     // Face space looks along +z, the simulation's yaw 0 along -z.
     **placed.p0() = Transform::from_translation(sim::world::eye(game.pos) + Vec3::Y * game.height)
         .with_rotation(Quat::from_rotation_y(game.yaw + PI));
@@ -492,6 +568,11 @@ pub fn update(
     *distance += (wanted - *distance) * (1.0 - (-time.delta_secs() / 0.18).exp());
     // The camera is a little slow to follow a jump.
     let lag = Vec3::NEG_Y * game.rise * 0.011;
+    // It is on a boom, which trembles with the ground and the shots.
+    let t = time.elapsed_secs();
+    let shake = game.shake * 0.006 + game.flash * 0.004;
+    let sway = Vec3::new((t * 0.83).sin(), (t * 1.17).sin(), 0.0) * 0.0016;
+    let lag = lag + sway + Vec3::new((t * 71.0).sin(), (t * 83.0).cos(), 0.0) * shake;
     let near = Vec3::new(0.0, 0.0, CAMERA_DISTANCE);
     **placed.p4() = Transform::from_translation(near.lerp(FAR_CAMERA, *distance) + lag).looking_at(
         Vec3::new(0.0, -0.018, 0.0).lerp(FAR_CAMERA.with_z(0.0), *distance) + lag,

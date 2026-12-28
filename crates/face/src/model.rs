@@ -453,6 +453,16 @@ impl Kit {
         })
     }
 
+    /// Half the width of a person's head at the ears.
+    pub fn half_width(&self, mesh: &[Vec3]) -> f32 {
+        let beside = |v: &&u16| {
+            let p = self.average[**v as usize];
+            (0.0..0.03).contains(&(p.y - EYES_AT.y)) && p.z < 0.03
+        };
+        let vertices = self.skin.vertices.iter().filter(beside);
+        vertices.fold(0.0, |widest, v| widest.max(mesh[*v as usize].x))
+    }
+
     /// The part of the skin that grows a beard.
     pub fn beard_skin(&self, style: u8) -> Cut {
         Cut::new(&self.skin, |triangle| {

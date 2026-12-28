@@ -116,7 +116,7 @@ const SOURCES: [Source; 3] = [
         name: "Garden",
         theme: Theme {
             surface: Surface::Stone,
-            sky: [0.5, 0.68, 0.86],
+            sky: [0.66, 0.62, 0.55],
             ambient: 1.0,
             indoor: false,
         },
@@ -141,7 +141,7 @@ const SOURCES: [Source; 3] = [
         name: "Rooftops",
         theme: Theme {
             surface: Surface::Brick,
-            sky: [0.62, 0.34, 0.3],
+            sky: [0.60, 0.40, 0.29],
             ambient: 0.75,
             indoor: false,
         },

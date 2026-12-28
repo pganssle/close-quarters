@@ -119,7 +119,7 @@ pub fn setup(mut commands: Commands) {
             shadow_maps_enabled: true,
             ..default()
         },
-        Transform::from_xyz(4.0, 9.0, 3.0).looking_at(Vec3::ZERO, Vec3::Y),
+        Transform::from_xyz(6.0, 7.0, 3.5).looking_at(Vec3::ZERO, Vec3::Y),
         CascadeShadowConfigBuilder {
             num_cascades: 1,
             maximum_distance: 30.0,
@@ -153,13 +153,15 @@ pub fn rebuild(
     let theme = game.map.theme;
     let [r, g, b] = theme.sky;
     clear.0 = Color::srgb(r, g, b);
-    ambient.brightness = 1_100.0 * theme.ambient;
+    ambient.brightness = if theme.indoor { 1_200.0 } else { 1_900.0 } * theme.ambient;
     ambient.color = Color::srgb(0.85, 0.9, 1.0);
     sun.illuminance = if theme.indoor {
         2_500.0
     } else {
-        6_000.0 * theme.ambient
+        13_000.0 * theme.ambient
     };
+    // The sun has only just come up.
+    sun.color = Color::srgb(1.0, 0.84, 0.66);
 
     for (surface, shape) in build(&game.map) {
         if shape.positions.is_empty() {

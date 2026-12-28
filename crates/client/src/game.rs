@@ -1,7 +1,10 @@
 //! Keeps the client's copy of the match and turns it into feelings, sounds
 //! and HUD updates.
 
-use crate::shell::{self, object};
+use crate::{
+    air::Trace,
+    shell::{self, object},
+};
 use bevy::prelude::*;
 use face::{Look, Mood, RANDOM, Situation, Stimulus, Threat};
 use sim::{
@@ -35,6 +38,10 @@ pub struct Game {
     pub height: f32,
     /// Upward speed, smoothed.
     pub rise: f32,
+    /// How much the ground trembles, 0..1.
+    pub shake: f32,
+    /// Shots that have not been drawn yet.
+    pub traces: Vec<Trace>,
     pub speed: f32,
     pub mood: Mood,
     /// Brightness of the avatar's own muzzle flash, fading from 1.
@@ -59,6 +66,8 @@ impl Default for Game {
             pos: map.spawns[0],
             height: 0.0,
             rise: 0.0,
+            shake: 0.0,
+            traces: Vec::new(),
             yaw: sim::yaw_towards(map.spawns[0] - map.size.as_vec2()),
             map,
             map_version: 1,
@@ -168,6 +177,20 @@ impl Game {
             .map(|p| p.pos)
     }
 
+    fn height_of(&self, id: PlayerId) -> f32 {
+        let players = self.snapshot.as_ref().map_or(&[][..], |s| &s.players);
+        players
+            .iter()
+            .find(|p| p.id == id)
+            .map_or(0.0, |p| p.height)
+    }
+
+    /// The city is under fire. `way` is an angle around the avatar.
+    pub fn distant_blast(&mut self, way: f32, strength: f32) {
+        self.shake = self.shake.max(strength * 0.6);
+        shell::sound("distant", way.sin() * 9.0, way.cos() * 9.0, strength);
+    }
+
     fn handle(&mut self, event: &Event) {
         let me = self.me;
         match *event {
@@ -185,6 +208,15 @@ impl Game {
                 };
                 self.sound_at(name, from, 1.0);
                 let gun = weapon != Weapon::Knife;
+                if gun {
+                    let height = self.height_of(by);
+                    let trace = |to: &Vec2| Trace {
+                        from,
+                        to: *to,
+                        height,
+                    };
+                    self.traces.extend(ends.iter().map(trace));
+                }
                 if by == me {
                     let kick = match weapon {
                         Weapon::Knife => 0.15,
@@ -385,7 +417,6 @@ pub fn receive(mut game: ResMut<Game>, time: Res<Time>) {
                     })
                     .collect();
                 shell::radar_map(game.map.size.x, &tiles);
-                shell::announce(game.map.name);
             }
             Ok(ServerMsg::Snapshot(mut snapshot)) => {
                 let events = std::mem::take(&mut snapshot.events);
@@ -401,6 +432,7 @@ pub fn receive(mut game: ResMut<Game>, time: Res<Time>) {
 
     let dt = time.delta_secs();
     game.flash *= (-dt / 0.05).exp();
+    game.shake *= (-dt / 0.35).exp();
     game.far_flash.1 *= (-dt / 0.06).exp();
     if let Some((target, height)) = game.own_view().map(|p| (p.pos, p.height)) {
         let before = game.pos;
