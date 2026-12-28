@@ -413,7 +413,11 @@ fn segment_distance(p: Vec2, a: Vec2, b: Vec2) -> f32 {
 }
 
 /// Handles everything the host has sent since the last frame.
-pub fn receive(mut game: ResMut<Game>, time: Res<Time>) {
+pub fn receive(
+    mut game: ResMut<Game>,
+    time: Res<Time>,
+    mut others: Query<&mut crate::others::Other>,
+) {
     if let Some(name) = shell::take_join() {
         // Forget the previous connection's match, if there was one.
         game.snapshot = None;
@@ -449,6 +453,9 @@ pub fn receive(mut game: ResMut<Game>, time: Res<Time>) {
                 game.snapshot = Some(snapshot);
                 for event in &events {
                     game.handle(event);
+                    for mut other in &mut others {
+                        other.react(event);
+                    }
                 }
                 game.footsteps();
             }

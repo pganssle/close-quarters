@@ -12,7 +12,7 @@ use std::f32::consts::{PI, TAU};
 const SEXES: usize = 2;
 const AGES: usize = 2;
 const HERITAGES: usize = 3;
-const BONES: usize = 16;
+pub const BONES: usize = 16;
 const EXPRESSIONS: usize = 23;
 const FEATURES: usize = 14;
 pub const HAIRSTYLES: usize = 10;
@@ -38,7 +38,7 @@ mod bone {
     /// Not a bone, but the middle of an eye.
     pub const EYE: usize = 16;
 }
-const PARENTS: [usize; BONES] = [0, 0, 1, 2, 1, 1, 4, 5, 6, 7, 0, 0, 10, 11, 12, 13];
+pub mod motion;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Item {
@@ -173,13 +173,6 @@ fn mirrored(at: Vec2, center: Vec2, size: Vec2) -> f32 {
 /// Where every bone has moved, as a rotation around a joint and the place the
 /// joint went to.
 type Rig = [(Quat, Vec3, Vec3); BONES];
-
-/// How a body is held.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Stance {
-    /// 0..1 through a pair of steps, or `None` when standing.
-    pub step: Option<f32>,
-}
 
 impl Kit {
     /// Reads `people.bin`.
@@ -368,64 +361,9 @@ impl Kit {
         }
     }
 
-    /// Makes a person stand or walk with a gun held out in front.
-    pub fn stand(&self, person: &[Vec3], stance: Stance) -> Vec<Vec3> {
-        let joint = |bone: usize| person[self.vertices + bone];
-        let mut rig: Rig = std::array::from_fn(|b| (Quat::IDENTITY, joint(b), joint(b)));
-        let mut aim = |bone: usize, child: usize, towards: Vec3| {
-            let along = (joint(child) - joint(bone)).normalize();
-            let turn = Quat::from_rotation_arc(along, towards.normalize());
-            rig[bone].0 = turn;
-        };
-        // Left limbs come first, and the avatar's left is +x.
-        aim(
-            bone::UPPER_ARM,
-            bone::LOWER_ARM,
-            Vec3::new(0.05, -0.75, 0.55),
-        );
-        aim(
-            bone::UPPER_ARM + 1,
-            bone::LOWER_ARM + 1,
-            Vec3::new(-0.12, -0.9, 0.15),
-        );
-        aim(bone::LOWER_ARM, bone::HAND, Vec3::new(-0.42, 0.22, 0.85));
-        aim(
-            bone::LOWER_ARM + 1,
-            bone::HAND + 1,
-            Vec3::new(0.32, 0.25, 0.85),
-        );
-        for side in 0..2 {
-            let (swing, knee) = stance.step.map_or((0.04, 0.08), |step| {
-                let phase = (step + side as f32 * 0.5) * TAU;
-                (phase.sin() * 0.5, 0.18 + (phase.cos().max(0.0)) * 0.75)
-            });
-            let leg = |angle: f32| {
-                let out = if side == 0 { 0.06 } else { -0.06 };
-                Vec3::new(out, -angle.cos(), angle.sin())
-            };
-            aim(bone::UPPER_LEG + side, bone::LOWER_LEG + side, leg(swing));
-            aim(bone::LOWER_LEG + side, bone::FOOT + side, leg(swing - knee));
-        }
-        for side in 0..2 {
-            rig[bone::HAND + side].0 = rig[bone::LOWER_ARM + side].0;
-            rig[bone::FOOT + side].0 = Quat::IDENTITY.slerp(rig[bone::LOWER_LEG + side].0, 0.5);
-        }
-        for b in bone::CHEST..BONES {
-            let (turn, from, to) = rig[PARENTS[b]];
-            rig[b].2 = to + turn * (joint(b) - from);
-        }
-        let mut body = person.to_vec();
-        self.bend(&mut body, &rig);
-        body
-    }
-
     /// The middle of the left or right eye.
     pub fn eye(&self, mesh: &[Vec3], left: bool) -> Vec3 {
         mesh[self.vertices + bone::EYE + usize::from(!left)]
-    }
-
-    pub fn right_hand(&self, mesh: &[Vec3]) -> Vec3 {
-        mesh[self.vertices + bone::HAND + 1]
     }
 
     /// How far below the eyes the ground is.
@@ -1035,16 +973,5 @@ mod tests {
                 assert!(!face || *density < 0.01, "{style} {at}");
             }
         }
-    }
-
-    #[test]
-    fn walking_moves_the_feet_but_not_the_head() {
-        let kit = kit();
-        let person = kit.person(&Look::random(3));
-        let steps = [0.0, 0.25, 0.5].map(|step| kit.stand(&person, Stance { step: Some(step) }));
-        let foot = kit.vertices + bone::FOOT;
-        assert!(steps[0][foot].distance(steps[1][foot]) > 0.1);
-        assert!(kit.eye(&steps[0], true).distance(kit.eye(&steps[1], true)) < 1e-5);
-        assert!(kit.right_hand(&steps[0]).z > 0.2, "the gun points forward");
     }
 }
