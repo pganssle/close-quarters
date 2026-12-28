@@ -1,6 +1,6 @@
 //! Fine hair that meets the skin. Sample once in the rest pose, then follow
 //! the triangle under each root as the jaw, cheeks and scalp move.
-use super::{Cut, Shape, smoothstep};
+use super::{Cut, Portrait, Shape, smoothstep};
 use glam::Vec3;
 
 pub struct Groom {
@@ -8,6 +8,7 @@ pub struct Groom {
     pub(super) density: Vec<f32>,
     roots: Vec<Root>,
     beard: bool,
+    undercoat: Option<Portrait>,
 }
 
 struct Root {
@@ -69,7 +70,11 @@ impl Groom {
                 });
             }
         }
+        let undercoat = style
+            .filter(|&s| s != 0)
+            .map(|_| Portrait::new(&cut.shape(|v| rest[v as usize])));
         Self {
+            undercoat,
             cut,
             density,
             roots,
@@ -101,6 +106,13 @@ impl Groom {
                 0.95 * smoothstep(0.04, 0.94, d)
             };
             shape.colors[i] = (color * 0.50).extend(opacity).to_array();
+        }
+        // The close-up chin bows out between the original vertices. Match
+        // that curve so the skin cannot break through the beard's base.
+        if step == 1
+            && let Some(surface) = &self.undercoat
+        {
+            shape = surface.apply(shape);
         }
         let points = self.roots.len().div_ceil(step) * 5;
         shape.positions.reserve(points);

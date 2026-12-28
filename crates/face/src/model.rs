@@ -14,7 +14,6 @@ const AGES: usize = 2;
 const HERITAGES: usize = 3;
 pub const BONES: usize = 16;
 const EXPRESSIONS: usize = 23;
-const FEATURES: usize = 14;
 pub const HAIRSTYLES: usize = 10;
 pub const BROWS: usize = 6;
 pub const OUTFITS: usize = 6;
@@ -106,7 +105,10 @@ pub struct Kit {
     vertices: usize,
     shapes: Vec<Vec<Vec3>>,
     expressions: Vec<Morph>,
-    features: Vec<Morph>,
+    profiles: [Morph; 12],
+    noses: [Morph; 5],
+    lips: [Morph; 2],
+    age_folds: Morph,
     bones: Vec<[u8; 4]>,
     bone_weights: Vec<[f32; 4]>,
     skin: Corners,
@@ -195,7 +197,10 @@ impl Kit {
             by: vectors(r, 100_000.0),
         };
         let expressions = (0..EXPRESSIONS).map(|_| morph(&mut r)).collect();
-        let features = (0..FEATURES).map(|_| morph(&mut r)).collect();
+        let profiles = std::array::from_fn(|_| morph(&mut r));
+        let noses = std::array::from_fn(|_| morph(&mut r));
+        let lips = std::array::from_fn(|_| morph(&mut r));
+        let age_folds = morph(&mut r);
         let bones = r.array(u8::from_le_bytes).as_chunks::<4>().0.to_vec();
         let shares = r.array(|b| u8::from_le_bytes(b) as f32 / 255.0);
         // Rounding each influence to a byte can leave the sum off by 1/255.
@@ -235,7 +240,10 @@ impl Kit {
             vertices,
             shapes,
             expressions,
-            features,
+            profiles,
+            noses,
+            lips,
+            age_folds,
             bones,
             bone_weights,
             skin,
@@ -268,29 +276,17 @@ impl Kit {
                 }
             }
         }
-        let mut feature = |i: usize, amount: f32| add(&mut person, &self.features[i], amount);
-        if (1..=7).contains(&look.face) {
-            feature(
-                look.face as usize - 1,
-                if look.face <= 4 { 0.46 } else { 0.48 },
-            );
-        }
+        add(&mut person, &self.profiles[look.face as usize], 1.0);
         if look.nose > 0 {
-            feature(look.nose as usize + 6, 0.55);
+            add(&mut person, &self.noses[look.nose as usize - 1], 1.0);
         }
         if look.lips > 0 {
-            feature(look.lips as usize + 11, 0.6);
+            add(&mut person, &self.lips[look.lips as usize - 1], 1.0);
         }
+        add(&mut person, &self.age_folds, old);
         align(&mut person, self.vertices);
-        // A few millimetres of difference in the cheek, chin and lip line
-        // are visible at this camera distance. Keep the eye sockets fixed.
-        let (cheeks, jaw, chin) = match look.face {
-            8 => (0.005, -0.004, 0.001),
-            9 => (-0.002, -0.003, 0.008),
-            10 => (0.003, -0.006, -0.004),
-            11 => (0.004, 0.005, -0.003),
-            _ => (0.0, 0.0, 0.0),
-        };
+        // Slight left-right differences keep the two halves of the sculpt
+        // from being perfect mirrors without shifting the eye joints.
         let bias =
             (f32::from((look.face * 7 + look.nose * 3 + look.features) % 11) - 5.0) * 0.00032;
         for v in &mut person[..self.vertices] {
@@ -300,16 +296,13 @@ impl Kit {
             let at = v.truncate();
             let side = at.x.signum();
             let cheek = mirrored(at, Vec2::new(0.049, -0.015), Vec2::new(0.019, 0.015));
-            let mandible = mirrored(at, Vec2::new(0.043, -0.073), Vec2::new(0.028, 0.031));
             let mouth = bump(at, Vec2::new(0.0, -0.055), Vec2::new(0.032, 0.020));
             let lower = smoothstep(-0.028, -0.096, v.y) * smoothstep(-0.145, -0.105, v.y);
             let front = smoothstep(-0.025, 0.04, v.z);
             let bridge = bump(at, Vec2::new(0.0, -0.012), Vec2::new(0.013, 0.022));
-            v.x += front
-                * (side * (cheeks * cheek + jaw * mandible)
-                    + bias * (0.8 * bridge - mouth + lower));
-            v.y += front * (bias * at.x * 48.0 * mouth - chin * lower);
-            v.z += front * (cheeks * cheek * 0.7 + bias * side * cheek);
+            v.x += front * bias * (0.8 * bridge - mouth + lower);
+            v.y += front * bias * at.x * 48.0 * mouth;
+            v.z += front * bias * side * cheek;
         }
         person
     }
@@ -998,6 +991,36 @@ mod tests {
     }
 
     #[test]
+    fn every_sculpt_fits_the_designer_and_the_expression_rig() {
+        let kit = kit();
+        assert_eq!(kit.profiles.len(), Look::CHOICES[3].options.len() as usize);
+        assert_eq!(kit.noses.len() + 1, Look::CHOICES[4].options.len() as usize);
+        assert_eq!(kit.lips.len() + 1, Look::CHOICES[5].options.len() as usize);
+        for face in 0..Look::CHOICES[3].options.len() {
+            for age in [0, 3] {
+                let look = Look {
+                    face,
+                    age,
+                    ..Look::random(face as u64)
+                };
+                let person = kit.person(&look);
+                let shut = mouth_gap(&kit, &person, Expression::default());
+                let open = mouth_gap(
+                    &kit,
+                    &person,
+                    Expression {
+                        mouth_open: 1.0,
+                        ..Expression::default()
+                    },
+                );
+                assert!(open > shut + 0.01, "profile {face}, age {age}");
+                let middle = (kit.eye(&person, true) + kit.eye(&person, false)) * 0.5;
+                assert!(middle.distance(EYES_AT) < 1e-5);
+            }
+        }
+    }
+
+    #[test]
     fn profiles_change_the_silhouette_without_moving_the_eyes() {
         let kit = kit();
         let base = Look {
@@ -1029,6 +1052,34 @@ mod tests {
         assert_eq!(shape.tangents.len(), count);
         assert!(shape.indices.iter().all(|&i| (i as usize) < count));
         assert!(shape.positions.iter().flatten().all(|p| p.is_finite()));
+    }
+
+    #[test]
+    fn the_short_beard_covers_the_rounded_chin_when_the_jaw_moves() {
+        let kit = kit();
+        let look = Look::from_bytes([0, 1, 4, 2, 3, 2, 1, 3, 0, 2, 1, 4, 2, 6]);
+        let rest = kit.person(&look);
+        let beard = kit.beard(look.beard);
+        let chin = beard.cut.shape(|v| rest[v as usize]);
+        let surface = Portrait::new(&chin);
+        let mut mesh = Vec::new();
+        for mouth_open in [0.0, 0.5, 1.0] {
+            kit.express(
+                &rest,
+                &Expression {
+                    mouth_open,
+                    ..Expression::default()
+                },
+                &mut mesh,
+            );
+            let skin = surface.apply(beard.cut.shape(|v| mesh[v as usize]));
+            let hairs = beard.draw(&mesh, look.hair_rgb());
+            // Each new midpoint should sit outside the corresponding skin edge.
+            for i in chin.positions.len()..skin.positions.len() {
+                let gap = Vec3::from(hairs.positions[i]) - Vec3::from(skin.positions[i]);
+                assert!(gap.dot(Vec3::from(skin.normals[i])) > 0.0);
+            }
+        }
     }
 
     #[test]

@@ -51,23 +51,133 @@ EXPRESSIONS: Final = (
     "nose-right-elevation",
     "neck-platysma",
 )
-# Each is the sum of some targets. A name with l- also gets its r- twin.
-FEATURES: Final[Sequence[Sequence[str]]] = (
-    ("head/head-round",),
-    ("head/head-square",),
-    ("head/head-triangular",),
-    ("head/head-oval",),
-    ("head/head-fat-incr", "cheek/l-cheek-volume-incr"),
-    ("cheek/l-cheek-bones-incr", "cheek/l-cheek-volume-decr"),
-    ("chin/chin-width-incr", "chin/chin-prominent-incr"),
-    ("nose/nose-scale-horiz-incr", "nose/nose-volume-incr"),
-    ("nose/nose-scale-horiz-decr", "nose/nose-volume-decr"),
-    ("nose/nose-hump-incr", "nose/nose-scale-depth-incr"),
-    ("nose/nose-point-up", "nose/nose-curve-concave"),
-    ("nose/nose-curve-convex", "nose/nose-point-down"),
-    ("mouth/mouth-lowerlip-volume-incr", "mouth/mouth-upperlip-volume-incr"),
-    ("mouth/mouth-lowerlip-volume-decr", "mouth/mouth-upperlip-volume-decr"),
+# Bake the sculpted details together so each profile costs one sparse morph.
+# Order follows the Shape, Nose and Lips controls, then the age slider.
+PROFILES: Final[Sequence[Mapping[str, float]]] = (
+    # Natural
+    {"eyes/l-eye-eyefold-up": 0.32, "mouth/mouth-cupidsbow-incr": 0.26, "cheek/l-cheek-inner-decr": 0.14},
+    # Round
+    {
+        "head/head-round": 0.62,
+        "cheek/l-cheek-volume-incr": 0.28,
+        "chin/chin-height-decr": 0.15,
+        "eyes/l-eye-eyefold-convex": 0.5,
+        "eyebrows/eyebrows-trans-up": 0.24,
+        "mouth/mouth-dimples-in": 0.4,
+    },
+    # Square
+    {
+        "head/head-square": 0.66,
+        "chin/chin-width-incr": 0.35,
+        "chin/chin-cleft-incr": 0.6,
+        "eyebrows/eyebrows-trans-forward": 0.17,
+        "eyes/l-eye-eyefold-down": 0.43,
+        "mouth/mouth-scale-horiz-incr": 0.5,
+    },
+    # Pointed
+    {
+        "head/head-triangular": 0.55,
+        "chin/chin-width-decr": 0.38,
+        "eyes/l-eye-corner2-up": 0.54,
+        "eyebrows/eyebrows-angle-up": 0.3,
+        "mouth/mouth-cupidsbow-incr": 0.42,
+    },
+    # Oval
+    {
+        "head/head-oval": 0.65,
+        "chin/chin-height-incr": 0.15,
+        "eyes/l-eye-eyefold-up": 0.62,
+        "mouth/mouth-scale-horiz-decr": 0.38,
+        "eyebrows/eyebrows-angle-down": 0.14,
+    },
+    # Full
+    {
+        "head/head-fat-incr": 0.52,
+        "cheek/l-cheek-volume-incr": 0.56,
+        "mouth/mouth-dimples-in": 0.62,
+        "eyes/l-eye-eyefold-convex": 0.65,
+        "chin/chin-prominent-decr": 0.22,
+    },
+    # Gaunt
+    {
+        "cheek/l-cheek-bones-incr": 0.65,
+        "cheek/l-cheek-volume-decr": 0.7,
+        "cheek/l-cheek-inner-decr": 0.34,
+        "eyes/l-eye-bag-incr": 0.5,
+        "eyes/l-eye-eyefold-concave": 0.7,
+        "mouth/mouth-laugh-lines-in": 0.55,
+    },
+    # Strong jaw
+    {
+        "chin/chin-width-incr": 0.62,
+        "chin/chin-prominent-incr": 0.52,
+        "chin/chin-bones-incr": 0.25,
+        "chin/chin-cleft-incr": 0.78,
+        "eyebrows/eyebrows-angle-down": 0.26,
+        "mouth/mouth-scale-horiz-incr": 0.42,
+    },
+    # High cheekbones
+    {
+        "cheek/l-cheek-trans-up": 0.55,
+        "cheek/l-cheek-bones-incr": 0.7,
+        "cheek/l-cheek-inner-decr": 0.35,
+        "chin/chin-width-decr": 0.32,
+        "eyes/l-eye-corner2-up": 0.52,
+        "eyebrows/eyebrows-angle-up": 0.32,
+    },
+    # Long
+    {
+        "chin/chin-height-incr": 0.38,
+        "chin/chin-jaw-drop-incr": 0.35,
+        "cheek/l-cheek-volume-decr": 0.42,
+        "eyes/l-eye-corner2-down": 0.46,
+        "eyes/l-eye-eyefold-up": 0.6,
+        "mouth/mouth-scale-horiz-decr": 0.4,
+    },
+    # Heart-shaped
+    {
+        "cheek/l-cheek-bones-incr": 0.52,
+        "chin/chin-width-decr": 0.62,
+        "chin/chin-height-decr": 0.23,
+        "eyes/l-eye-corner2-up": 0.45,
+        "eyebrows/eyebrows-trans-up": 0.32,
+        "mouth/mouth-cupidsbow-incr": 0.63,
+    },
+    # Broad
+    {
+        "chin/chin-bones-incr": 0.4,
+        "chin/chin-width-incr": 0.4,
+        "cheek/l-cheek-volume-incr": 0.48,
+        "eyes/l-eye-eyefold-down": 0.56,
+        "eyebrows/eyebrows-trans-forward": 0.19,
+        "mouth/mouth-scale-horiz-incr": 0.68,
+    },
 )
+NOSES: Final = (
+    {"nose/nose-scale-horiz-incr": 0.53, "nose/nose-volume-incr": 0.4, "nose/nose-flaring-incr": 0.32},
+    {"nose/nose-scale-horiz-decr": 0.54, "nose/nose-volume-decr": 0.4, "nose/nose-point-width-decr": 0.34},
+    {"nose/nose-hump-incr": 0.55, "nose/nose-scale-depth-incr": 0.58, "nose/nose-point-width-incr": 0.34},
+    {"nose/nose-point-up": 0.55, "nose/nose-curve-concave": 0.48, "nose/nose-nostrils-angle-up": 0.24},
+    {"nose/nose-curve-convex": 0.62, "nose/nose-point-down": 0.58, "nose/nose-hump-incr": 0.32},
+)
+LIPS: Final = (
+    {
+        "mouth/mouth-lowerlip-volume-incr": 0.68,
+        "mouth/mouth-upperlip-volume-incr": 0.58,
+        "mouth/mouth-cupidsbow-width-incr": 0.42,
+    },
+    {
+        "mouth/mouth-lowerlip-volume-decr": 0.55,
+        "mouth/mouth-upperlip-volume-decr": 0.66,
+        "mouth/mouth-philtrum-volume-incr": 0.35,
+    },
+)
+AGE_FOLDS: Final = {
+    "eyes/l-eye-bag-incr": 0.62,
+    "eyes/l-eye-eyefold-down": 0.42,
+    "cheek/l-cheek-trans-down": 0.34,
+    "mouth/mouth-laugh-lines-in": 0.72,
+}
 # Bones that move together, with the joint they turn around.
 BONES: Final[Sequence[tuple[str, tuple[str, ...]]]] = (
     ("root", ("root", "pelvis", "spine05", "spine04", "spine03")),
@@ -357,9 +467,15 @@ def write_people(makehuman: pathlib.Path, pack: pathlib.Path, assets: pathlib.Pa
     for name in EXPRESSIONS:
         delta = read_target(targets / "expression/units/caucasian" / f"{name}.target", count)
         write_morph(symmetric(delta, base.vertices) if name.startswith(("mouth", "neck")) else delta)
-    for names in FEATURES:
-        both = [*names, *(n.replace("/l-", "/r-") for n in names if "/l-" in n)]
-        write_morph(sum(read_target(targets / f"{n}.target", count) for n in both))
+    for sculpt in (*PROFILES, *NOSES, *LIPS, AGE_FOLDS):
+        delta = np.zeros_like(base.vertices, dtype=float)
+        for name, weight in sculpt.items():
+            delta += weight * read_target(targets / f"{name}.target", count)
+            if "/l-" in name:
+                twin = name.replace("/l-", "/r-")
+                delta += weight * read_target(targets / f"{twin}.target", count)
+        write_morph(delta)
+
 
     rig = json.loads((data / "rigs" / "default_weights.mhw").read_text())["weights"]
     weights = bone_weights(rig, count)[kept]

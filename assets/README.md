@@ -68,4 +68,11 @@ The people are packed with
 
     uv run assets/source/people.py MAKEHUMAN PACK assets
 
+The facial shapes in `people.bin` use MakeHuman commit
+`a8bc2d54ff0ac92e78ff71431b1023eda42bf482`. A sparse checkout needs the
+`eyes` and `eyebrows` target directories as well as the head, cheek, chin,
+nose and mouth targets. The packer combines each profile into one morph.
+Keep the order of the profiles, noses and lips in sync with the avatar
+designer in `crates/face/src/look.rs`.
+
 Only the head, shoulders and hands of the skins are kept.
