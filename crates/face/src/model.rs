@@ -40,8 +40,10 @@ mod bone {
 mod groom;
 pub mod motion;
 mod portrait;
+mod tailoring;
 pub use groom::{Groom, wisps};
 pub use portrait::Portrait;
+pub use tailoring::Tailoring;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Item {
@@ -488,7 +490,12 @@ impl Kit {
                 let under_fringe =
                     matches!(hair, Item::Hair(1 | 5 | 6 | 7)) && self.average[v].z > 0.04;
                 let fade = if under_fringe { 0.010 } else { 0.015 };
-                density[v] = grows * smoothstep(fade, 0.003, distance);
+                let temple = if matches!(hair, Item::Hair(1)) {
+                    smoothstep(0.026, 0.055, self.average[v].x.abs())
+                } else {
+                    1.0
+                };
+                density[v] = grows * temple * smoothstep(fade, 0.003, distance);
             }
         }
         let cut = Cut::new(&self.skin, |triangle| {
@@ -512,6 +519,16 @@ impl Kit {
                 let p = piece.place(v, rest_scale, &self.average);
                 let at = &mut result.positions[i];
                 let front = smoothstep(0.02, 0.075, p.z);
+                if matches!(style, 2 | 9) {
+                    // Follow the diagonal sweep up and out of the eye socket.
+                    // Fade at the temple so the back of the braid stays put.
+                    let fringe = front
+                        * smoothstep(-0.082, -0.042, p.x)
+                        * smoothstep(0.084, 0.010, p.y)
+                        * smoothstep(-0.056, 0.0, p.y);
+                    at[0] -= fringe * 0.012;
+                    at[1] += fringe * if style == 2 { 0.029 } else { 0.016 };
+                }
                 if matches!(style, 5 | 6) {
                     let fringe =
                         front * smoothstep(0.08, 0.002, p.y) * smoothstep(-0.115, -0.036, p.y);
@@ -1043,7 +1060,7 @@ mod tests {
         }
     }
 
-    fn check_groom(shape: &Shape) {
+    fn check_shape(shape: &Shape) {
         let count = shape.positions.len();
         assert!(count > 0);
         assert_eq!(shape.uvs.len(), count);
@@ -1101,7 +1118,7 @@ mod tests {
             let groom = kit.beard(style);
             let before = groom.draw(&rest, look.hair_rgb());
             let after = groom.draw(&moved, look.hair_rgb());
-            check_groom(&after);
+            check_shape(&after);
             assert_eq!(before.indices, after.indices);
             assert_eq!(before.colors, after.colors);
             assert_ne!(before.positions, after.positions);
@@ -1110,16 +1127,93 @@ mod tests {
     }
 
     #[test]
-    fn long_cuts_have_repeatable_fine_strands() {
+    fn collars_follow_the_shoulders_without_changing_the_weave_layout() {
         let kit = kit();
         let person = kit.person(&Look::random(12));
-        for style in 5..HAIRSTYLES {
+        let mut moving = Vec::new();
+        kit.express(
+            &person,
+            &Expression {
+                head: Vec3::new(0.2, 0.1, 0.0),
+                ..Expression::default()
+            },
+            &mut moving,
+        );
+        for outfit in 0..OUTFITS {
+            let item = Item::Outfit(outfit);
+            let cut = kit.cut(item, -0.62);
+            let rest = kit.worn(item, &cut, &person);
+            let surface = Portrait::new(&rest);
+            let rest = surface.apply(rest);
+            let tailoring = Tailoring::new(&rest, outfit);
+            let original = rest.positions.len();
+            let before = tailoring.apply(rest);
+            let after = tailoring.apply(surface.apply(kit.worn(item, &cut, &moving)));
+            assert!(before.positions.len() > original);
+            assert_eq!(before.indices, after.indices);
+            assert_eq!(before.uvs, after.uvs);
+            check_shape(&after);
+            assert!(
+                after
+                    .normals
+                    .iter()
+                    .all(|n| (Vec3::from(*n).length() - 1.0).abs() < 0.001)
+            );
+        }
+    }
+
+    #[test]
+    fn all_cuts_have_repeatable_fine_strands() {
+        let kit = kit();
+        let person = kit.person(&Look::random(12));
+        for style in 0..HAIRSTYLES {
             let item = Item::Hair(style);
             let cut = kit.worn(item, &kit.cut(item, -0.62), &person);
             let hair = wisps(&cut, style, Vec3::ONE);
             let other = wisps(&cut, style, Vec3::ONE);
-            check_groom(&hair);
+            check_shape(&hair);
             assert_eq!(hair.positions, other.positions);
+            assert!(
+                hair.positions
+                    .iter()
+                    .all(|&[x, y, z]| { z < 0.056 || x.abs() > 0.059 || y > 0.034 }),
+                "Haircut {style} crosses the eyes"
+            );
+        }
+    }
+
+    #[test]
+    fn the_swept_fringe_and_braid_clear_both_pupils() {
+        let kit = kit();
+        for style in [2, 9] {
+            let item = Item::Hair(style);
+            let cut = kit.cut(item, -0.62);
+            for face in 0..12 {
+                for sex in [0, 2, 4] {
+                    let look = Look {
+                        face,
+                        sex,
+                        ..Look::random(face as u64)
+                    };
+                    let person = kit.person(&look);
+                    let hair = kit.worn(item, &cut, &person);
+                    for left in [false, true] {
+                        let eye = kit.eye(&person, left);
+                        // Intersect the hair edges with the vertical plane through the pupil.
+                        for tri in hair.indices.as_chunks::<3>().0 {
+                            let [a, b, c] =
+                                tri.map(|i| Vec3::from(hair.positions[i as usize]) - eye);
+                            for (p, q) in [(a, b), (b, c), (c, a)] {
+                                if p.x * q.x > 0.0 || p.x == q.x {
+                                    continue;
+                                }
+                                let at = p.lerp(q, p.x / (p.x - q.x));
+                                assert!(at.z <= 0.0 || at.y > 0.01, "style {style} on {look:?}");
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 

@@ -163,8 +163,8 @@ impl Groom {
     }
 }
 
-/// Wisps lying just above the larger locks break up the continuous highlight
-/// and the blunt ends of the long cuts. Only the close camera needs these.
+/// Layer curved ribbons over the hair cards. Sample once on the rest mesh,
+/// with separate comb directions and lengths for each cut.
 pub fn wisps(shape: &Shape, style: usize, color: Vec3) -> Shape {
     let mut out = Shape::default();
     let mut state = 37_u32;
@@ -182,7 +182,8 @@ pub fn wisps(shape: &Shape, style: usize, color: Vec3) -> Shape {
             continue;
         }
         let area = (b - a).cross(c - a).length() * 0.5;
-        let count = (area * 52000.0 + rand()) as usize;
+        let density = if style == 4 { 23000.0 } else { 17500.0 };
+        let count = (area * density + rand()) as usize;
         for _ in 0..count {
             let u = rand().sqrt();
             let v = rand();
@@ -194,47 +195,81 @@ pub fn wisps(shape: &Shape, style: usize, color: Vec3) -> Shape {
                 .sum::<Vec3>()
                 .normalize_or(Vec3::Z);
             let p = a * w.x + b * w.y + c * w.z;
+            // Orient both sides of a card away from the skull.
+            let radial = Vec3::new(p.x, p.y.max(0.0), p.z).normalize_or(Vec3::Z);
+            let n = if n.dot(radial) < 0.0 { -n } else { n };
+            let n = n.lerp(radial, 0.42).normalize_or(radial);
             let spread = smoothstep(0.015, 0.10, p.y);
-            let sweep = if matches!(style, 5 | 6) {
-                -0.82
-            } else {
-                p.x.signum() * 0.92
+            let side = p.x.signum();
+            let (sweep, fall, reach) = match style {
+                0 => (0.3, -1.0, 0.010),
+                1 => (-0.88, -0.7, 0.023),
+                2 => (-0.85, -1.0, 0.024),
+                9 => (-1.2, -0.62, 0.025),
+                3 | 8 => (side * 0.45, 1.0, 0.026),
+                4 => (0.1, -1.0, 0.011),
+                5 | 6 => (-0.92, -1.0, 0.039),
+                _ => (side * 0.92, -1.0, 0.044),
             };
-            let comb = Vec3::new(sweep * spread + (rand() - 0.5) * 0.17, -1.0, 0.15);
-            let tangent = comb.reject_from_normalized(n).normalize_or(Vec3::NEG_Y);
-            let side = n.cross(tangent);
-            let length = 0.009 + 0.019 * rand();
-            let width = 0.00015 + 0.00022 * rand();
-            let bend = (rand() - 0.5) * 0.002;
+            let comb = Vec3::new(
+                sweep * spread + (rand() - 0.5) * 0.24,
+                fall,
+                if fall > 0.0 { -0.8 } else { 0.25 },
+            );
+            let tangent = comb
+                .reject_from_normalized(n)
+                .normalize_or(n.any_orthonormal_vector());
+            let across = n.cross(tangent);
+            // Some cards extend well past the painted fringe. Taper the
+            // extra strands before the brows, keeping both sight lines clear.
+            let fringe = smoothstep(0.072, 0.048, p.x.abs()) * smoothstep(0.025, 0.055, p.z);
+            let trim = fringe * smoothstep(0.092, 0.046, p.y);
+            let length = reach * (0.55 + 0.8 * rand()) * (1.0 - 0.83 * trim);
+            let width = (0.00012 + 0.00047 * rand().powi(2)) * (1.0 - 0.52 * trim);
+            let bend = (rand() - 0.5) * 0.34;
             let tint = if rand() < 0.7 {
-                0.36 + rand() * 0.28
+                0.30 + rand() * 0.39
             } else {
-                1.22 + rand() * 0.8
+                1.1 + rand() * 0.75
             };
-            let base = out.positions.len() as u32;
-            for (t, edge) in [(0.0, -1.0), (0.0, 1.0), (0.5, -0.6), (0.5, 0.6), (1.0, 0.0)] {
-                let point = p
-                    + tangent * (length * t)
-                    + side * (bend * t * t + width * edge)
-                    + n * (0.0003 + length * t * (0.20 - 0.42 * t));
-                out.positions.push(point.to_array());
-                out.normals.push(n.to_array());
-                out.tangents.push(tangent.extend(1.0).to_array());
-                out.uvs.push([0.0; 2]);
-                out.colors
-                    .push((color * tint).extend(0.62 * (1.0 - t * t)).to_array());
+            let phase = rand() * std::f32::consts::TAU;
+            let lift = 0.0009 + rand() * 0.0024;
+            if fringe > 0.1 && p.y < if style == 1 { 0.067 } else { 0.043 } {
+                continue;
             }
-            out.indices.extend([
-                base,
-                base + 2,
-                base + 1,
-                base + 1,
-                base + 2,
-                base + 3,
-                base + 2,
-                base + 4,
-                base + 3,
-            ]);
+            let steps = if style == 4 { 10 } else { 5 };
+            for row in 0..=steps {
+                let t = row as f32 / steps as f32;
+                let arc = 4.0 * t * (1.0 - t);
+                let (offset, rise) = if style == 4 {
+                    let (s, c) = (phase + t * 8.4).sin_cos();
+                    (0.003 * s, arc * (lift + 0.002) + 0.0025 * c)
+                } else {
+                    (
+                        length * (bend * t * t + 0.04 * (t * 5.0 + phase).sin() * arc),
+                        lift * arc - 0.001 * t,
+                    )
+                };
+                let center = p + tangent * (length * t) + across * offset + n * (rise + 0.00035);
+                if center.z > 0.055 && center.x.abs() < 0.06 && center.y < 0.035 {
+                    break;
+                }
+                let base = out.positions.len() as u32;
+                for edge in [-1., 1.] {
+                    let point = center + across * (edge * width * (1.0 - 0.96 * t * t));
+                    out.positions.push(point.to_array());
+                    out.normals
+                        .push((n + across * edge * 0.34).normalize().to_array());
+                    out.tangents.push(tangent.extend(1.0).to_array());
+                    out.uvs.push([0.; 2]);
+                    out.colors
+                        .push((color * tint).extend(0.78 * (1.0 - t * t)).to_array());
+                }
+                if row > 0 {
+                    out.indices
+                        .extend([base - 2, base, base - 1, base - 1, base, base + 1]);
+                }
+            }
         }
     }
     out

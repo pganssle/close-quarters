@@ -109,6 +109,7 @@ pub struct Person {
     skin: Cut,
     portrait: model::Portrait,
     cloth: model::Portrait,
+    tailoring: model::Tailoring,
     cloth_uv: Vec<[f32; 2]>,
     face: Cut,
     wounds: model::Portrait,
@@ -131,7 +132,6 @@ impl Person {
         let hair = item.map(|i| kit.worn(i, &kit.cut(i, FLOOR), &rest));
         let wisps = hair
             .as_ref()
-            .filter(|_| look.hair >= 6)
             .map(|h| model::wisps(h, look.hair as usize - 1, look.hair_rgb()));
         let skin = kit.bare_skin(outfit, FLOOR, true);
         let face = kit.bare_skin(outfit, -0.13, true);
@@ -141,14 +141,17 @@ impl Person {
             kit.worn(Item::Outfit(outfit), &garment, &rest),
         );
         // Keep the weave anchored to the rest pose even as the shoulders move.
-        let cloth_uv = cloth
-            .apply(kit.worn(Item::Outfit(outfit), &garment, &rest))
+        let drape = cloth.apply(kit.worn(Item::Outfit(outfit), &garment, &rest));
+        let tailoring = model::Tailoring::new(&drape, outfit);
+        let cloth_uv = tailoring
+            .apply(drape)
             .positions
             .into_iter()
             .map(|[x, y, z]| [x * 30.0, (z * 0.52 - y) * 30.0])
             .collect();
         Self {
             cloth_uv,
+            tailoring,
             portrait,
             cloth,
             look,
@@ -225,7 +228,7 @@ impl Person {
                 let mut shape =
                     kit.worn(Item::Outfit(self.look.outfit as usize), &self.outfit, mesh);
                 model::dye(&mut shape, &self.look, self.waist);
-                self.cloth.apply(shape)
+                self.tailoring.apply(self.cloth.apply(shape))
             }
             Part::Teeth => kit.worn(Item::Teeth, &self.teeth, mesh),
             Part::Tongue => kit.worn(Item::Tongue, &self.tongue, mesh),
