@@ -1,10 +1,34 @@
-# Second Person Shooter
+# Close Quarters
 
-A multiplayer shooter in which all you see is your own avatar's face. The maps,
-weapons, bots and opponents are all there. You just cannot see them, except for
-whatever happens to be behind you.
+**The world's best second person shooter.**
 
-Everything runs in the browser. There is no game server.
+The first soldier to walk out of the siege of Veyra had a severed spinal cord.
+A medic six hundred miles away walked her home.
+
+For eleven years, the Recovery Corps used the same procedure to bring wounded
+soldiers back across the line. A field implant gave the medic control of the
+soldier's limbs. A camera on the end of a short boom let the medic watch for
+signs of shock.
+
+At dawn today, someone activated every implant in the city. Your entire unit
+went down in the warehouse district. By the time you got a connection, half
+of them were back on their feet and firing on the rest.
+
+You've got control of one soldier. Your only camera is trained on their face.
+
+Watch their eyes. They'll follow the nearest enemy they can see. Turn until
+their eyes narrow and one corner of their mouth lifts. That's your shot.
+You'll have to watch their back yourself.
+
+## Campaign
+
+Read the [story bible](docs/story-bible.md) and the [six mission outlines](docs/campaign.md)
+for the planned single-player campaign. Both contain spoilers.
+
+## Multiplayer
+
+Fight your friends or take on bots in Warehouse, Garden and Rooftops.
+The entire match runs in the host's browser. There is no game server.
 
 ## Run it
 

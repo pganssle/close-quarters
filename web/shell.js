@@ -249,10 +249,10 @@ window.shell = (() => {
     $("join").disabled = Host === null || invited !== null;
     $("join").textContent = Host === null ? "Loading…" : "Start a game";
     if (invited === null) {
-      $("intro").textContent = "You are in a firefight. This is your face.";
+      $("intro").textContent = "Watch their eyes. You control the trigger.";
       return;
     }
-    $("intro").textContent = "You have been invited to a firefight. This is your face.";
+    $("intro").textContent = "You've been invited to join the fight in Veyra.";
     if (Host === null) return;
     $("join").textContent = "Preparing…";
     net.join(invited).then((reply) => {
