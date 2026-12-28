@@ -3,7 +3,9 @@ name: Test and deploy
 on:
   push:
     branches: [main]
+    paths-ignore: ['docs/**', '**.md']
   pull_request:
+    paths-ignore: ['docs/**', '**.md']
   workflow_dispatch:
 
 permissions:
@@ -38,6 +40,8 @@ jobs:
             target/release
             target/wasm32-unknown-unknown/wasm-release
           key: build-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', '**/Cargo.toml') }}
+          # Most dependencies are still the same after one of them changes.
+          restore-keys: build-
       - run: ./build.sh
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
