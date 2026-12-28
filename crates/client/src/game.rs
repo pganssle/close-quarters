@@ -17,6 +17,8 @@ use wasm_bindgen::JsValue;
 
 const SEND_INTERVAL: f32 = 1.0 / 60.0;
 const HUD_INTERVAL: f32 = 0.05;
+/// How far away dropped ammunition is noticed, in metres.
+const DROP_SIGHT: f32 = 14.0;
 /// Metres walked per footstep.
 const STRIDE: f32 = 1.5;
 const EARSHOT: f32 = 32.0;
@@ -495,6 +497,15 @@ impl Game {
                     });
                 }
             }
+            Event::Scavenged { by, rounds } => {
+                self.sound_from(by, "pickup");
+                if by == me {
+                    self.mood.react(Stimulus::Pickup);
+                    if !self.in_tutorial() {
+                        shell::announce(&format!("+{rounds} rounds"));
+                    }
+                }
+            }
             Event::Bump { by } => {
                 self.voice_from(by, "bump");
                 if by == me {
@@ -774,10 +785,14 @@ pub fn radar(mut game: ResMut<Game>, time: Res<Time>) {
         };
         mark(p.pos, 1.0, kind)
     });
+    let drops = game.snapshot.iter().flat_map(|s| &s.drops);
+    let drops = drops
+        .filter(|at| at.distance(game.pos) < DROP_SIGHT && game.map.can_see(game.pos, **at))
+        .map(|at| mark(*at, 0.9, 3.0));
     let goal = game.scene().and_then(|scene| scene.goal);
     let goal = goal.map(|at| mark(at, 1.0, 2.0));
-    let blips: Vec<f32> = goal
-        .into_iter()
+    let blips: Vec<f32> = drops
+        .chain(goal)
         .chain(friends)
         .chain(enemies)
         .flatten()

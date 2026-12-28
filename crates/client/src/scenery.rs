@@ -113,6 +113,9 @@ pub struct Scenery;
 #[derive(Component)]
 pub struct Pickup(usize);
 
+#[derive(Component)]
+pub struct Dropped;
+
 /// Shines from a gate that waits for the player.
 #[derive(Component)]
 pub struct GateLight;
@@ -306,6 +309,34 @@ pub fn show_pickups(
         } else {
             Visibility::Hidden
         };
+    }
+}
+
+/// Lays out what the dead have left behind.
+pub fn show_drops(
+    mut commands: Commands,
+    game: Res<Game>,
+    kit: Res<Kit>,
+    mut boxes: Query<(Entity, &mut Transform), With<Dropped>>,
+) {
+    let drops = game.snapshot.as_ref().map_or(&[][..], |s| &s.drops);
+    let mut left = drops.iter().map(|at| {
+        let turn = Quat::from_rotation_y(at.x * 7.0 + at.y * 3.0);
+        Transform::from_xyz(at.x, game.map.ground(*at) + 0.05, at.y).with_rotation(turn)
+    });
+    for (entity, mut transform) in &mut boxes {
+        match left.next() {
+            Some(place) => *transform = place,
+            None => commands.entity(entity).despawn(),
+        }
+    }
+    for place in left {
+        commands.spawn((
+            Dropped,
+            Mesh3d(kit.ammo.mesh.clone()),
+            MeshMaterial3d(kit.ammo.material.clone()),
+            place,
+        ));
     }
 }
 

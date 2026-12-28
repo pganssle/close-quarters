@@ -62,7 +62,8 @@ extern "C" {
     #[wasm_bindgen(js_namespace = shell, js_name = radarMap)]
     pub fn radar_map(columns: i32, tiles: &[u8]);
     /// Draws the radar around a position given in tiles. `blips` holds x, z,
-    /// brightness and kind of each mark in turn: 0 enemy, 1 friend, 2 goal.
+    /// brightness and kind of each mark in turn: 0 enemy, 1 friend, 2 goal,
+    /// 3 ammunition.
     #[wasm_bindgen(js_namespace = shell)]
     pub fn radar(x: f32, z: f32, yaw: f32, blips: &[f32]);
     #[wasm_bindgen(js_namespace = shell)]

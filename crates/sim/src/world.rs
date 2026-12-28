@@ -27,6 +27,8 @@ const SPRINT_REFILL: f32 = 6.0;
 const RESPAWN_DELAY: f32 = 4.0;
 const PICKUP_DELAY: f32 = 15.0;
 const PICKUP_REACH: f32 = 1.0;
+/// Seconds until dropped ammunition disappears in a match.
+const DROP_LIFETIME: f32 = 30.0;
 /// Targets are a little wider than bodies. Everyone is shooting blind.
 const HIT_RADIUS: f32 = 0.5;
 const KNIFE_ARC: f32 = 1.2;
@@ -134,6 +136,15 @@ impl Player {
     }
 }
 
+/// What someone still had on them when they died.
+#[derive(Clone)]
+struct Drop {
+    pos: Vec2,
+    /// Per weapon.
+    rounds: [u16; 4],
+    left: f32,
+}
+
 pub struct World {
     config: Config,
     map_index: usize,
@@ -143,6 +154,7 @@ pub struct World {
     next_id: PlayerId,
     /// Seconds until each pickup is back; zero when it is there.
     pickups: Vec<f32>,
+    drops: Vec<Drop>,
     time_left: f32,
     intermission: bool,
     events: Vec<Event>,
@@ -178,6 +190,7 @@ impl World {
             }),
             match_number: 0,
             pickups: vec![0.0; map.pickups.len()],
+            drops: Vec::new(),
             map,
             players: Vec::new(),
             next_id: 1,
@@ -256,6 +269,10 @@ impl World {
         if !self.on_stage(dt) {
             return;
         }
+        self.drops.retain_mut(|drop| {
+            drop.left -= dt;
+            drop.left > 0.0
+        });
         self.think(dt);
         for p in self.players.iter_mut().filter(|p| p.brain.is_none()) {
             p.input_age += dt;
@@ -275,6 +292,7 @@ impl World {
                 }
                 if !matches!(self.players[i].actor, Some(Actor::Cast(_))) {
                     self.collect(i);
+                    self.scavenge(i);
                 }
             } else if self.players[i].actor.is_none() {
                 self.players[i].respawn -= dt;
@@ -326,6 +344,7 @@ impl World {
                 })
                 .collect(),
             pickups: self.pickups.iter().map(|left| *left == 0.0).collect(),
+            drops: self.drops.iter().map(|drop| drop.pos).collect(),
             gates: (0..self.map.gates.len())
                 .map(|i| self.map.gate_open(i))
                 .collect(),
@@ -413,6 +432,7 @@ impl World {
         self.match_number += 1;
         self.map = Map::load(self.map_index);
         self.pickups = vec![0.0; self.map.pickups.len()];
+        self.drops.clear();
         self.intermission = false;
         self.time_left = self.config.match_seconds;
         self.events.clear();
@@ -847,10 +867,60 @@ impl World {
             p.respawn = RESPAWN_DELAY;
             p.reload_left = None;
             self.players[attacker].kills += 1;
+            self.drop_ammunition(victim);
             self.events.push(Event::Killed {
                 victim: id,
                 by,
                 weapon,
+            });
+        }
+    }
+
+    fn drop_ammunition(&mut self, i: usize) {
+        let p = &self.players[i];
+        let story = self.stage.is_some() || self.tutorial.is_some();
+        // The player gets everything back in those when they start over.
+        if story && p.actor.is_none() {
+            return;
+        }
+        let rounds = p.slots.map(|slot| match slot.owned {
+            true => slot.loaded + slot.reserve,
+            false => 0,
+        });
+        if rounds != [0; 4] {
+            self.drops.push(Drop {
+                pos: p.pos,
+                rounds,
+                left: if story { f32::INFINITY } else { DROP_LIFETIME },
+            });
+        }
+    }
+
+    /// Takes whatever fits the player's own guns from the dead.
+    fn scavenge(&mut self, i: usize) {
+        let p = &mut self.players[i];
+        let mut taken = 0;
+        for drop in &mut self.drops {
+            if p.pos.distance(drop.pos) > PICKUP_REACH {
+                continue;
+            }
+            for weapon in Weapon::ALL {
+                let slot = &mut p.slots[weapon.index()];
+                let rounds = &mut drop.rounds[weapon.index()];
+                if slot.owned {
+                    let room = weapon.spec().max_reserve.saturating_sub(slot.reserve);
+                    let fits = room.min(*rounds);
+                    slot.reserve += fits;
+                    *rounds -= fits;
+                    taken += fits;
+                }
+            }
+        }
+        if taken > 0 {
+            self.drops.retain(|drop| drop.rounds != [0; 4]);
+            self.events.push(Event::Scavenged {
+                by: p.id,
+                rounds: taken,
             });
         }
     }
@@ -1254,6 +1324,39 @@ mod tests {
         assert!((walked - WALK_SPEED * CREEP).abs() < 0.1, "{walked}");
         hold(&mut w, a, Input::default(), 0.5);
         assert_eq!(w.players[0].duck, 0.0);
+    }
+
+    #[test]
+    fn the_dead_leave_their_ammunition() {
+        let (mut w, _, b) = duel();
+        let place = w.players[1].pos;
+        let pistol = Weapon::Pistol.index();
+        w.players[1].slots[pistol] = Slot {
+            owned: true,
+            loaded: 3,
+            reserve: 4,
+        };
+        w.hurt(1, 0, 500.0, Weapon::Pistol);
+        assert_eq!(w.snapshot(b, &[]).unwrap().drops, [place]);
+        w.players[0].slots[pistol].reserve = 10;
+        w.players[0].pos = place;
+        w.step(DT);
+        assert_eq!(w.players[0].slots[pistol].reserve, 17);
+        assert!(w.drops.is_empty());
+    }
+
+    #[test]
+    fn only_as_much_ammunition_is_taken_as_can_be_carried() {
+        let (mut w, _, _) = duel();
+        let pistol = Weapon::Pistol.index();
+        w.hurt(1, 0, 500.0, Weapon::Pistol);
+        let most = Weapon::Pistol.spec().max_reserve;
+        let before = w.drops[0].rounds[pistol];
+        w.players[0].slots[pistol].reserve = most - 1;
+        w.players[0].pos = w.drops[0].pos;
+        w.step(DT);
+        assert_eq!(w.players[0].slots[pistol].reserve, most);
+        assert_eq!(w.drops[0].rounds[pistol], before - 1);
     }
 
     #[test]

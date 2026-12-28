@@ -1,7 +1,7 @@
 //! Carries out a mission of the campaign: watches for its beats, tells the
 //! cast what to do, and goes back after a failure.
 
-use super::{Player, RESPAWN_DELAY, World};
+use super::{Drop, Player, RESPAWN_DELAY, World};
 use crate::{
     Event, Input, MAX_HEALTH, Map, PlayerId, Stand, Weapon, bearing,
     bot::{Brain, Senses},
@@ -61,6 +61,7 @@ struct Saved {
     script: Script,
     players: Vec<Player>,
     pickups: Vec<f32>,
+    drops: Vec<Drop>,
     map: Map,
 }
 
@@ -325,6 +326,7 @@ impl World {
             script: stage.script.clone(),
             players,
             pickups: self.pickups.clone(),
+            drops: self.drops.clone(),
             map: self.map.clone(),
         }));
     }
@@ -342,6 +344,7 @@ impl World {
         stage.script.speaking = 0.0;
         self.players = saved.players;
         self.pickups = saved.pickups;
+        self.drops = saved.drops;
         self.map = saved.map;
         if let Some((who, yaw)) = self.patient().map(|p| (p.id, p.yaw)) {
             self.events.push(Event::Spawned { who, yaw });
@@ -466,6 +469,8 @@ impl World {
                 p.health = part.health;
                 p.slots[part.weapon.index()].owned = true;
                 p.slots[part.weapon.index()].loaded = part.weapon.spec().magazine;
+                // More than this would make the player rich.
+                p.slots[part.weapon.index()].reserve = part.weapon.spec().magazine;
                 p.weapon = part.weapon;
                 if part.weapon != Weapon::Pistol {
                     // Or they would go for the better gun.
@@ -842,8 +847,13 @@ fn call(script: &mut Script, speaker: &'static str, text: &'static str) {
 }
 
 impl Player {
-    /// Nobody should get stuck because they missed too often.
+    /// Nobody should get stuck because they missed too often. The player only
+    /// gets a magazine once every gun is empty.
     pub(super) fn keep_supplied(&mut self) {
+        let any = |slot: &super::Slot| slot.owned && slot.loaded + slot.reserve > 0;
+        if self.actor.is_none() && self.slots.iter().any(any) {
+            return;
+        }
         for weapon in Weapon::ALL {
             let slot = &mut self.slots[weapon.index()];
             if slot.owned && slot.reserve == 0 {

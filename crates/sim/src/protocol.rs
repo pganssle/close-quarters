@@ -10,7 +10,7 @@ pub type Look = [u8; 14];
 
 /// Bumped whenever a message changes shape, so that two browsers holding
 /// different versions of the page find out instead of misreading bytes.
-pub const VERSION: u16 = 6;
+pub const VERSION: u16 = 7;
 
 pub const MAX_NAME_CHARS: usize = 16;
 
@@ -42,6 +42,10 @@ pub enum ClientMsg {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "nearly all of them are snapshots"
+)]
 pub enum ServerMsg {
     Welcome {
         you: PlayerId,
@@ -65,6 +69,8 @@ pub struct Snapshot {
     pub players: Vec<PlayerView>,
     /// Which of the map's pickups are currently there.
     pub pickups: Vec<bool>,
+    /// Where the dead have left their ammunition.
+    pub drops: Vec<Vec2>,
     /// Which of the map's gates are open.
     pub gates: Vec<bool>,
     /// What happened since the previous snapshot.
@@ -181,6 +187,11 @@ pub enum Event {
     Pickup {
         by: PlayerId,
         index: usize,
+    },
+    /// Took ammunition from the dead.
+    Scavenged {
+        by: PlayerId,
+        rounds: u16,
     },
     /// Reached the end of the tutorial or of a mission.
     Finished {

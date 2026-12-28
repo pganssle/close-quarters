@@ -51,6 +51,7 @@ fn main() {
                 scenery::rebuild,
                 air::change,
                 scenery::show_pickups,
+                scenery::show_drops,
                 scenery::show_gate,
                 props::carry,
                 props::move_sheets,
