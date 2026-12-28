@@ -119,6 +119,21 @@ canvas { display: block; outline: none; }
 #dark { position: fixed; inset: 0; background: #000; opacity: 0; pointer-events: none; transition: opacity 2.5s; }
 #dark.shut { opacity: 1; }
 .tutorial #clock, .tutorial #link, .tutorial #condition, .tutorial #feed, .tutorial #announcement, .tutorial #slots li:not(.owned) { display: none; }
+.campaign :is(#clock, #feed) { display: none; }
+.campaign #announcement { top: 176px; left: 28px; right: auto; font-size: 1.1rem; text-align: left; }
+.campaign #captions { left: 28px; right: auto; bottom: 208px; text-align: left; }
+.campaign #captions li { margin-left: 0; }
+#objective { margin-top: 14px; font-size: 1.35rem; font-weight: 600; color: var(--accent); }
+#objective.new { animation: fresh 1.2s; }
+@keyframes fresh { 0%, 40% { color: #fff; } }
+#note { color: var(--dim); }
+#speech { left: 50%; bottom: 36px; translate: -50%; width: max-content; max-width: min(46vw, 620px);
+  padding: 8px 16px 10px; background: #0b1114d9; font-size: 1.45rem; line-height: 1.25; text-align: center; text-wrap: balance; }
+#speaker { display: block; font-size: 1.05rem; font-weight: 700; color: var(--vital); }
+#campaign-options { margin-top: 12px; }
+#campaign-options button { width: 100%; }
+#campaign-options label { display: flex; align-items: center; justify-content: space-between; margin-top: 6px; }
+#campaign-options select { background: #1a2428; color: var(--ink); padding: 6px 8px; font-size: 1rem; }
 #match-options { border: 0; margin: 16px 0 0; padding: 0; }
 #match-options label { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
 #match-options select { background: #1a2428; color: var(--ink); padding: 6px 8px; font-size: 1rem; }

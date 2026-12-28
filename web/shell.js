@@ -245,14 +245,46 @@ window.shell = (() => {
     capture();
   });
 
-  /** The end of the tutorial. */
+  /** The end of the tutorial or of a mission. */
   function finished() {
+    const played = net.running();
+    if (played?.mission !== undefined && played.mission + 1 < Host.missions().length) {
+      saved.set("mission", Math.max(reached(), played.mission + 1));
+    }
     $("dark").classList.add("shut");
     setTimeout(() => {
       $("dark").classList.remove("shut");
-      if (net.running() === "tutorial") showMenu("");
+      if (played === null || net.running() !== played) return;
+      if (played.mission + 1 < Host.missions().length) playMission(played.mission + 1);
+      else showMenu("");
     }, 3000);
   }
+
+  // --- Campaign ---------------------------------------------------------
+
+  /** The number of the last mission that the player has got to, from 0. */
+  function reached() {
+    const mission = Number(saved.get("mission", 0));
+    return Number.isInteger(mission) ? clamp(mission, 0, Host.missions().length - 1) : 0;
+  }
+  function playMission(mission) {
+    net.stop();
+    net.host({ mission });
+  }
+  function listMissions() {
+    const titles = Host.missions().slice(0, reached() + 1);
+    $("mission-choice").replaceChildren(...titles.map((title, i) => new Option(`${i + 1}. ${title}`, i)));
+    $("mission-choice").value = titles.length - 1;
+    $("mission-choice").parentElement.hidden = titles.length < 2;
+    $("campaign").textContent = titles.length < 2 ? "Campaign" : "Continue campaign";
+  }
+  $("campaign").addEventListener("click", () => {
+    sound.unlock();
+    $("problem").textContent = "";
+    playMission(Number($("mission-choice").value));
+    capture();
+  });
+  $("leave").addEventListener("click", () => showMenu(""));
 
   function showMenu(problem) {
     net.stop();
@@ -271,6 +303,9 @@ window.shell = (() => {
     $("paste-invite").hidden = invited !== null;
     $("wake").hidden = invited !== null;
     $("wake").disabled = Host === null;
+    $("campaign-options").hidden = invited !== null;
+    $("campaign").disabled = Host === null;
+    if (Host !== null) listMissions();
     $("reply-link").hidden = true;
     $("join").disabled = Host === null || invited !== null;
     $("join").textContent = Host === null ? "Loading…" : "Start a game";
@@ -384,6 +419,9 @@ window.shell = (() => {
   let owned = [];
   let lastTake = performance.now();
 
+  /** Whether the player has let go of the mouse. */
+  let paused = false;
+
   const playing = () => $("menu").hidden;
   function capture() {
     // Rejected when asked too soon after Esc. The next click tries again.
@@ -392,6 +430,7 @@ window.shell = (() => {
   document.addEventListener("pointerlockchange", () => {
     const locked = document.pointerLockElement === canvas;
     if (!locked) firing = false;
+    paused = !locked;
     showControls();
   });
   /** Offers what the player can do while the mouse is free. */
@@ -399,6 +438,7 @@ window.shell = (() => {
     const free = playing() && document.pointerLockElement !== canvas;
     $("unlocked").hidden = !free;
     $("invite").hidden = !free || !net.hosting();
+    $("leave").hidden = net.running()?.mission === undefined;
   }
   document.addEventListener("mousemove", (event) => {
     if (document.pointerLockElement === canvas) {
@@ -516,15 +556,15 @@ window.shell = (() => {
       hosting.invite().catch((error) => ($("invite-status").textContent = error.message));
     }
 
-    /** Runs a match in this tab: "tutorial", or one that others can join. */
+    /** Runs a match in this tab: "tutorial", a mission, or one that others can join. */
     function host(kind) {
       running = kind;
-      const alone = kind === "tutorial";
-      const match = alone
-        ? Host.tutorial(randomSeed())
+      const campaign = kind.mission !== undefined;
+      const match = kind === "tutorial" ? Host.tutorial(randomSeed())
+        : campaign ? Host.mission(kind.mission, randomSeed())
         : new Host(kind.map, kind.players, kind.minutes, randomSeed());
-      if (!alone) invitePlayers(match);
-
+      if (kind !== "tutorial" && !campaign) invitePlayers(match);
+      paused = false;
 
       // Browsers slow down timers of tabs in the background, but not those of
       // workers. The match must not stop while the host sends out invites.
@@ -533,6 +573,11 @@ window.shell = (() => {
       let last = performance.now();
       metronome.onmessage = () => {
         const now = performance.now();
+        // The story waits for the player. Other players would not.
+        if (campaign && (paused || $("settings").open)) {
+          last = now;
+          return;
+        }
         for (const [to, bytes] of match.advance((now - last) / 1000)) {
           if (to === SELF) deliver(bytes);
           else hosting?.send(to, bytes);
@@ -612,9 +657,18 @@ window.shell = (() => {
     owned = state.weapons.map((w) => w.owned);
     heldWeapon = state.weapons.findIndex((w) => w.held);
     $("hud").hidden = false;
-    camera.update(state, $("name").value);
+    camera.update(state, state.mission === null ? $("name").value : "Ren Vale");
+    if ($("objective").textContent !== state.objective) {
+      text("objective", state.objective);
+      $("objective").classList.remove("new");
+      void $("objective").offsetWidth; // Restarts the animation.
+      $("objective").classList.add("new");
+    }
+    if (!state.radio) note("Radio lost", true);
+    else if ($("note").textContent === "Radio lost") note("");
     sound.place(state.map);
     $("hud").classList.toggle("tutorial", state.tutorial);
+    $("hud").classList.toggle("campaign", state.mission !== null);
     $("hud").classList.toggle("low", state.health < 35);
     const seconds = Math.max(0, Math.ceil(state.timeLeft));
     text("time", `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`);
@@ -648,6 +702,14 @@ window.shell = (() => {
     showScores();
   }
 
+  /** Shows a word under the objective, for a moment or until it is replaced. */
+  let noteTimer = null;
+  function note(words, stay = false) {
+    text("note", words);
+    clearTimeout(noteTimer);
+    if (words && !stay) noteTimer = setTimeout(() => text("note", ""), 2500);
+  }
+
   // The radar turns with the player: ahead is always up.
   const radar = (() => {
     const TILE = 16; // Pixels.
@@ -672,15 +734,18 @@ window.shell = (() => {
       c.translate(size / 2, size / 2);
       c.rotate(yaw);
       c.drawImage(walls, -x * TILE, -z * TILE);
-      for (let i = 0; i < blips.length; i += 3) {
+      for (let i = 0; i < blips.length; i += 4) {
         let [dx, dz] = [(blips[i] - x) * TILE, (blips[i + 1] - z) * TILE];
         // Those out of range stay visible at the rim.
         const fit = Math.min(1, (size / 2 - 12) / Math.max(1, Math.hypot(dx, dz)));
         c.globalAlpha = blips[i + 2];
-        c.fillStyle = "#ff4a3a";
+        const kind = blips[i + 3]; // 0 enemy, 1 friend, 2 goal.
+        c.fillStyle = c.strokeStyle = ["#ff4a3a", "#6fe0c0", "#ffb347"][kind];
+        c.lineWidth = 4;
         c.beginPath();
-        c.arc(dx * fit, dz * fit, 8, 0, 7);
-        c.fill();
+        c.arc(dx * fit, dz * fit, kind === 2 ? 11 : 8, 0, 7);
+        if (kind === 2) c.stroke();
+        else c.fill();
       }
       c.globalAlpha = 1;
       c.rotate(-yaw);
@@ -697,7 +762,7 @@ window.shell = (() => {
 
   function showScores() {
     const over = latest?.intermission ?? false;
-    const show = playing() && latest !== null && (over || (held.has("Tab") && !latest.tutorial));
+    const show = playing() && latest !== null && (over || (held.has("Tab") && !latest.tutorial && latest.mission === null));
     $("scores").hidden = !show;
     if (!show) return;
     const winner = latest.players[0];
@@ -876,6 +941,17 @@ window.shell = (() => {
           tone(to, 0.25 + i * 0.16, 0.5, 1.4, "sine", note, note, 0.02);
         }
       },
+      shutter(to) {
+        for (let i = 0; i < 9; i++) hiss(to, i * 0.07, 0.5, 0.06, "bandpass", vary(1500 - i * 60), 700, 2);
+        tone(to, 0.68, 0.9, 0.16, "sine", 95, 45);
+        hiss(to, 0.68, 0.6, 0.12, "lowpass", 1400, 300);
+      },
+      taps(to) {
+        for (const at of [0, 0.19]) {
+          hiss(to, at, 0.7, 0.03, "bandpass", 1700, 1300, 3);
+          tone(to, at, 0.5, 0.05, "sine", 210, 140);
+        }
+      },
       hum(to) {
         tone(to, 0, 0.55, 0.9, "sine", 294, 294, 0.5);
         tone(to, 0, 0.3, 0.9, "sine", 441, 441, 0.5);
@@ -951,6 +1027,8 @@ window.shell = (() => {
     hud,
     feed,
     announce,
+    say: (speaker, line, seconds) => camera.say(speaker, line, seconds),
+    checkpoint: () => note("Checkpoint"),
     radarMap: radar.map,
     radar: radar.draw,
     sound(name, left, ahead, volume) {

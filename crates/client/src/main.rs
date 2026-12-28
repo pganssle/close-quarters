@@ -10,6 +10,7 @@ mod game;
 mod host;
 mod others;
 mod people;
+mod props;
 mod scenery;
 mod shell;
 mod wardrobe;

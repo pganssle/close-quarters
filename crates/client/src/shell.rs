@@ -49,7 +49,7 @@ extern "C" {
     pub fn receive() -> Option<Vec<u8>>;
     #[wasm_bindgen(js_namespace = shell)]
     pub fn refused(reason: &str);
-    /// The player has reached the end of the tutorial.
+    /// The player has reached the end of the tutorial or of a mission.
     #[wasm_bindgen(js_namespace = shell)]
     pub fn finished();
 
@@ -61,12 +61,18 @@ extern "C" {
     /// 2 crate.
     #[wasm_bindgen(js_namespace = shell, js_name = radarMap)]
     pub fn radar_map(columns: i32, tiles: &[u8]);
-    /// Draws the radar around a position given in tiles. `blips` holds x, z
-    /// and brightness of each enemy in turn.
+    /// Draws the radar around a position given in tiles. `blips` holds x, z,
+    /// brightness and kind of each mark in turn: 0 enemy, 1 friend, 2 goal.
     #[wasm_bindgen(js_namespace = shell)]
     pub fn radar(x: f32, z: f32, yaw: f32, blips: &[f32]);
     #[wasm_bindgen(js_namespace = shell)]
     pub fn announce(text: &str);
+
+    /// Shows what someone says, for a number of seconds.
+    #[wasm_bindgen(js_namespace = shell)]
+    pub fn say(speaker: &str, text: &str, seconds: f32);
+    #[wasm_bindgen(js_namespace = shell)]
+    pub fn checkpoint();
 
     /// Plays a sound. `left` and `ahead` are metres from the avatar's ears.
     #[wasm_bindgen(js_namespace = shell)]

@@ -23,6 +23,17 @@ impl Host {
         Self(sim::Host::tutorial(seed.into()))
     }
 
+    /// A mission of the campaign, counting from zero.
+    pub fn mission(number: usize, seed: u32) -> Self {
+        Self(sim::Host::mission(number, seed.into()))
+    }
+
+    /// The titles of the missions there are.
+    pub fn missions() -> Vec<String> {
+        let titles = sim::campaign::MISSIONS.iter().map(|m| m.title.to_owned());
+        titles.collect()
+    }
+
     pub fn receive(&mut self, connection: u32, bytes: &[u8]) {
         self.0.receive(connection, bytes);
     }

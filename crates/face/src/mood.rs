@@ -26,6 +26,7 @@ pub struct Situation {
     pub healing: bool,
     /// Has not opened its eyes yet.
     pub asleep: bool,
+    pub speaking: bool,
     pub threat: Option<Threat>,
     /// Bearing of something that keeps catching the avatar's eye when there
     /// is nothing more urgent to look at.
@@ -277,6 +278,11 @@ impl Mood {
                 let phase = -self.blink_in / BLINK;
                 shown.lids *= 1.0 - (phase * std::f32::consts::PI).sin();
             }
+            if now.speaking {
+                // Syllables, without any claim to match the words.
+                let syllable = (self.time * 14.0).sin() * (self.time * 5.3).sin();
+                shown.mouth_open = shown.mouth_open.max(0.12 + 0.16 * syllable);
+            }
             shown.head.x += self.knock.x;
             shown.head.y += self.knock.y;
             let bob = now.speed.min(1.6);
@@ -453,6 +459,7 @@ mod tests {
         ducking: false,
         healing: false,
         asleep: false,
+        speaking: false,
         threat: None,
         interest: None,
     };

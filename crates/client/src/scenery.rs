@@ -3,6 +3,7 @@
 use crate::{
     assets::{self, Surface, model, surface},
     game::Game,
+    props,
 };
 use bevy::{
     asset::RenderAssetUsages,
@@ -238,7 +239,19 @@ pub fn rebuild(
         }
     }
 
+    if let Some(mission) = game.map.mission {
+        props::furnish(
+            mission,
+            &game.map,
+            &mut commands,
+            &mut meshes,
+            &mut materials,
+        );
+    }
     for (i, gate) in game.map.gates.iter().enumerate() {
+        if game.map.mission.is_some() {
+            break;
+        }
         let at = tile_center(*gate);
         // An open gate is a glowing frame, a shut one a dull slab.
         let (size, y, color, glow) = if game.map.gate_open(i) {
@@ -413,7 +426,7 @@ fn build(map: &Map) -> impl Iterator<Item = (Material, Shape)> {
         // eye something to judge turning speed by.
         let vary = 0.85 + ((x * 7 + z * 13) % 5) as f32 * 0.05;
         let tile = map.tile(at);
-        if tile == Tile::Wall {
+        if solid(map, at) {
             wall(&mut shapes[walls as usize].1, map, at, vary);
             continue;
         }
@@ -433,6 +446,12 @@ fn build(map: &Map) -> impl Iterator<Item = (Material, Shape)> {
     shapes.into_iter()
 }
 
+/// Whether a tile is filled up to the top. What shuts a doorway in a mission
+/// is thinner than that.
+fn solid(map: &Map, at: IVec2) -> bool {
+    map.tile(at) == Tile::Wall && !(map.mission.is_some() && map.gates.contains(&at))
+}
+
 /// The sides of a wall tile that can be seen, and its top.
 fn wall(shape: &mut Shape, map: &Map, at: IVec2, shade: f32) {
     let min = at.as_vec2() * TILE;
@@ -444,7 +463,7 @@ fn wall(shape: &mut Shape, map: &Map, at: IVec2, shade: f32) {
         (IVec2::X, vec2(b.x, b.y), vec2(b.x, a.y)),
         (IVec2::NEG_X, vec2(a.x, a.y), vec2(a.x, b.y)),
     ] {
-        if map.tile(at + side) == Tile::Wall {
+        if solid(map, at + side) {
             continue;
         }
         let (from, to) = (vec3(from.x, 0.0, from.y), vec3(to.x, 0.0, to.y));

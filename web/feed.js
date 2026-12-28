@@ -39,8 +39,12 @@ const CAPTIONS = {
   jump: "Jump",
   land: "Landing",
   gate: "Door opens",
+  shutter: "Shutter rattles",
+  taps: "Two taps",
   distant: "Distant explosion",
 };
+/** Sounds that come over the radio. */
+const RADIO = ["taps"];
 /** The player's own sounds that are worth a caption; they made the others. */
 const OWN = ["reload", "click", "hurt", "inject"];
 const CAPTION_TIME = 2200;
@@ -57,6 +61,7 @@ export function caption(name, left, ahead) {
   const text = CAPTIONS[name];
   if (!text) return null;
   if (name === "whizz") return text;
+  if (RADIO.includes(name)) return `Radio · ${text}`;
   if (Math.hypot(left, ahead) >= 0.6) return `${side(left, ahead)} · ${text}`;
   return OWN.includes(name) ? `You · ${text}` : null;
 }
@@ -89,6 +94,7 @@ export class Feed {
   #line = [];
   #static = 0;
   #last = 0;
+  #speech = null;
 
   /** `settings` tells whether "captions" and "interference" are on. */
   constructor(find, settings) {
@@ -126,6 +132,21 @@ export class Feed {
     this.#static = 0;
     this.#find("captions").replaceChildren();
     this.#find("link").dataset.state = "";
+    this.hush();
+  }
+
+  /** Shows a line of dialogue under the face. */
+  say(speaker, text, seconds) {
+    this.#text("speaker", speaker);
+    this.#text("line", text);
+    this.#find("speech").hidden = false;
+    clearTimeout(this.#speech);
+    this.#speech = setTimeout(() => this.hush(), seconds * 1000);
+  }
+
+  hush() {
+    clearTimeout(this.#speech);
+    this.#find("speech").hidden = true;
   }
 
   update(state, name) {
@@ -144,14 +165,16 @@ export class Feed {
       const place = PLACES[state.map];
       this.#text("place", place?.name ?? "");
       this.#find("camera").hidden = !place;
-      if (place) this.#status(place.name, place.line, "connecting");
+      if (place) this.#status(state.mission ?? place.name, place.line, "connecting");
       this.disturb(1);
     } else if (alive !== this.#alive) {
       this.disturb(1);
       if (alive) this.#status("Patient connected", "", "up");
     }
     if (!alive) {
-      this.#status("Link lost", `Restoring link… ${Math.ceil(state.respawn)}`, "lost");
+      if (state.failure) this.hush();
+      const why = state.failure ? `${state.failure}. ` : "";
+      this.#status("Link lost", `${why}Restoring link… ${Math.ceil(state.respawn)}`, "lost");
     } else if (this.#find("link").dataset.state === "connecting" && now - this.#since > CONNECT_TIME) {
       this.#status("Patient connected", "", "up");
     }

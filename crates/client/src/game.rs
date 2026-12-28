@@ -11,7 +11,7 @@ use sim::{
     ClientMsg, Event, Input, Map, PlayerId, PlayerView, ServerMsg, Snapshot, Stand, Weapon,
     bearing,
     map::{Floor, PickupKind, TILE, Tile, tile_center},
-    protocol,
+    protocol::{self, Scene},
 };
 use wasm_bindgen::JsValue;
 
@@ -65,6 +65,8 @@ pub struct Game {
     /// How far the player has turned the mouse while asleep.
     stirred: f32,
     since_hum: f32,
+    /// Seconds the avatar goes on talking.
+    talking: f32,
 }
 
 impl Default for Game {
@@ -93,6 +95,7 @@ impl Default for Game {
             asleep: false,
             stirred: 0.0,
             since_hum: 0.0,
+            talking: 0.0,
         }
     }
 }
@@ -140,7 +143,7 @@ impl Game {
     /// The enemy the avatar's eyes are on.
     fn threat(&self) -> Option<Threat> {
         let weapon = self.own_view()?.weapon;
-        let seen = |p: &&PlayerView| p.alive() && self.sees(p);
+        let seen = |p: &&PlayerView| p.alive() && self.sees(p) && !self.is_friend(p.id);
         // Prefer whoever is closest to the line of fire: that is who the
         // player is trying to aim at. Distance decides between equals.
         let urgency = |p: &PlayerView| self.bearing(p.pos).abs() + p.pos.distance(self.pos) * 0.04;
@@ -150,22 +153,46 @@ impl Game {
             .map(|p| Threat {
                 bearing: self.bearing(p.pos),
                 distance: p.pos.distance(self.pos),
-                on_target: sim::world::on_target(
-                    &self.map,
-                    &self.stand(),
-                    self.yaw,
-                    &p.stand(),
-                    weapon,
-                ),
+                // Nobody would give the sign to shoot a friend.
+                on_target: !self.is_captive(p.id)
+                    && sim::world::on_target(
+                        &self.map,
+                        &self.stand(),
+                        self.yaw,
+                        &p.stand(),
+                        weapon,
+                    ),
             })
     }
 
     fn in_tutorial(&self) -> bool {
-        !self.map.gates.is_empty()
+        !self.map.gates.is_empty() && self.map.mission.is_none()
     }
 
-    /// The gate that is waiting for the player to go through it.
+    /// How the mission stands, in the campaign.
+    pub fn scene(&self) -> Option<&Scene> {
+        self.snapshot.as_ref()?.scene.as_ref()
+    }
+
+    fn is_friend(&self, id: PlayerId) -> bool {
+        self.scene().is_some_and(|s| s.friends.contains(&id))
+    }
+
+    fn is_ally(&self, id: PlayerId) -> bool {
+        self.is_friend(id) || self.is_captive(id)
+    }
+
+    fn is_captive(&self, id: PlayerId) -> bool {
+        self.scene().is_some_and(|s| s.captives.contains(&id))
+    }
+
+    /// The gate that is waiting for the player to go through it, or the place
+    /// that a mission wants them to get to.
     pub fn beacon(&self) -> Option<Vec2> {
+        if let Some(scene) = self.scene() {
+            let on_someone = |goal: &Vec2| self.opponents().any(|p| p.pos == *goal);
+            return scene.goal.filter(|goal| !on_someone(goal));
+        }
         let open = (0..self.map.gates.len()).rfind(|i| self.map.gate_open(*i))?;
         let gate = tile_center(self.map.gates[open]);
         (self.snapshot.is_some() && self.pos.x < gate.x + 0.5).then_some(gate)
@@ -174,6 +201,13 @@ impl Game {
     /// Where the avatar would like to go. The tutorial has no other way of
     /// telling the player.
     fn interest(&self) -> Option<Vec2> {
+        if let Some(scene) = self.scene() {
+            let goal = scene.goal?;
+            let next = self.map.next_step(self.pos, goal);
+            return next
+                .filter(|_| !self.map.can_see(self.pos, goal))
+                .or(Some(goal));
+        }
         if !self.in_tutorial() {
             return None;
         }
@@ -200,7 +234,6 @@ impl Game {
         self.in_tutorial() && id != self.me && look(id) == look(self.me)
     }
 
-    /// Catches up with the gates the host has opened.
     /// Tells the radar what the map looks like.
     fn show_map(&self) {
         let tiles: Vec<u8> = (0..self.map.size.y)
@@ -214,17 +247,23 @@ impl Game {
         shell::radar_map(self.map.size.x, &tiles);
     }
 
-    fn open_gates(&mut self, open: &[bool], quietly: bool) {
+    /// Catches up with the gates the host has opened or shut.
+    fn move_gates(&mut self, open: &[bool], quietly: bool) {
         for (i, open) in open.iter().enumerate() {
-            if !open || i >= self.map.gates.len() || self.map.gate_open(i) {
+            if i >= self.map.gates.len() || self.map.gate_open(i) == *open {
                 continue;
             }
-            self.map.open_gate(i);
+            self.map.set_gate(i, *open);
             self.map_version += 1;
             self.show_map();
             if !quietly {
                 let at = tile_center(self.map.gates[i]);
-                self.sound_at("gate", at, 1.0);
+                let name = if self.in_tutorial() {
+                    "gate"
+                } else {
+                    "shutter"
+                };
+                self.sound_at(name, at, 1.0);
                 self.mood.react(Stimulus::Noise {
                     bearing: self.bearing(at),
                     loudness: 0.5,
@@ -252,6 +291,7 @@ impl Game {
             ducking: own.duck > 0.5,
             healing: own.healing,
             asleep: self.asleep,
+            speaking: self.talking > 0.0,
             threat: self.threat(),
             interest: self.interest().map(|at| self.bearing(at)),
         }
@@ -337,7 +377,9 @@ impl Game {
                         self.sound_at("impact", *end, 0.5);
                     }
                 } else if gun {
-                    self.spot(by, from);
+                    if !self.is_ally(by) {
+                        self.spot(by, from);
+                    }
                     let distance = from.distance(self.pos);
                     self.far_flash = (from, 1.0);
                     let loudness = (1.0 - distance / EARSHOT).clamp(0.0, 1.0);
@@ -389,7 +431,7 @@ impl Game {
                 }
             }
             Event::Killed { victim, by, weapon } => {
-                let wordless = self.in_tutorial();
+                let wordless = self.in_tutorial() || self.map.mission.is_some();
                 if !wordless {
                     shell::feed(
                         self.name_of(by),
@@ -404,6 +446,9 @@ impl Game {
                     if !wordless {
                         shell::announce(&format!("{} got you", self.name_of(by)));
                     }
+                } else if by == me && self.map.mission.is_some() {
+                    // These are people from down the hall.
+                    self.mood.react(Stimulus::Pickup);
                 } else if by == me && !self.is_double(victim) {
                     self.mood.react(Stimulus::Kill);
                     shell::sound("chuckle", 0.0, 0.0, 1.0);
@@ -455,6 +500,24 @@ impl Game {
                     shell::sound("sigh", 0.0, 0.0, 1.0);
                 }
             }
+            Event::Said {
+                ref speaker,
+                ref text,
+                seconds,
+            } => {
+                shell::say(speaker, text, seconds);
+                // The rest of the time is for reading.
+                self.talking = if self.name_of(me).ends_with(speaker.as_str()) {
+                    seconds * 0.7
+                } else {
+                    0.0
+                };
+            }
+            Event::Sound { ref name, at } => match at {
+                Some(at) => self.sound_at(name, at, 1.0),
+                None => shell::sound(name, 0.0, 0.0, 1.0),
+            },
+            Event::Checkpoint => shell::checkpoint(),
             Event::Finished { who } => {
                 if who == me {
                     shell::finished();
@@ -556,10 +619,11 @@ pub fn receive(
             Ok(ServerMsg::Snapshot(mut snapshot)) => {
                 let events = std::mem::take(&mut snapshot.events);
                 // What is already open on arrival did not just open.
-                let quietly = game.snapshot.is_none();
+                let quietly = game.snapshot.is_none()
+                    || events.iter().any(|e| matches!(e, Event::Spawned { .. }));
                 let gates = std::mem::take(&mut snapshot.gates);
                 game.snapshot = Some(snapshot);
-                game.open_gates(&gates, quietly);
+                game.move_gates(&gates, quietly);
                 for event in &events {
                     game.handle(event);
                     for mut other in &mut others {
@@ -573,8 +637,9 @@ pub fn receive(
     }
 
     let dt = time.delta_secs();
+    game.talking -= dt;
     game.since_hum += dt;
-    if game.since_hum > HUM_INTERVAL && !game.asleep {
+    if game.since_hum > HUM_INTERVAL && !game.asleep && game.in_tutorial() {
         game.since_hum = 0.0;
         if let Some((gate, way)) = game.beacon().zip(game.interest()) {
             // Comes from the way there, not through the walls.
@@ -622,16 +687,29 @@ pub fn radar(mut game: ResMut<Game>, time: Res<Time>) {
         .retain(|(id, _, age)| *age < RADAR_MEMORY && !gone.contains(id));
     let seen: Vec<_> = game
         .opponents()
-        .filter(|p| alive && p.alive() && game.sees(p))
+        .filter(|p| alive && p.alive() && game.sees(p) && !game.is_ally(p.id))
         .map(|p| (p.id, p.pos))
         .collect();
     for (id, at) in seen {
         game.spot(id, at);
     }
-    let blips: Vec<f32> = game
+    let mark = |at: Vec2, brightness, kind| [at.x / TILE, at.y / TILE, brightness, kind];
+    let enemies = game
         .spotted
         .iter()
-        .flat_map(|(_, at, age)| [at.x / TILE, at.y / TILE, 1.0 - age / RADAR_MEMORY])
+        .map(|(_, at, age)| mark(*at, 1.0 - age / RADAR_MEMORY, 0.0));
+    // Friends answer when called.
+    let friends = game
+        .opponents()
+        .filter(|p| game.is_ally(p.id))
+        .map(|p| mark(p.pos, 1.0, 1.0));
+    let goal = game.scene().and_then(|scene| scene.goal);
+    let goal = goal.map(|at| mark(at, 1.0, 2.0));
+    let blips: Vec<f32> = goal
+        .into_iter()
+        .chain(friends)
+        .chain(enemies)
+        .flatten()
         .collect();
     shell::radar(game.pos.x / TILE, game.pos.y / TILE, game.yaw, &blips);
 }
@@ -719,6 +797,7 @@ pub fn report(mut game: ResMut<Game>, time: Res<Time>, mut frames: Local<u32>) {
             ])
         })
         .collect();
+    let scene = |field: fn(&Scene) -> &str| game.scene().map_or("", field);
     let option = |value: Option<f32>| value.map_or(JsValue::NULL, JsValue::from);
     shell::hud(&object([
         ("health", own.health.into()),
@@ -735,6 +814,15 @@ pub fn report(mut game: ResMut<Game>, time: Res<Time>, mut frames: Local<u32>) {
         ("intermission", snapshot.intermission.into()),
         ("map", game.map.name.into()),
         ("tutorial", game.in_tutorial().into()),
+        (
+            "mission",
+            game.map
+                .mission
+                .map_or(JsValue::NULL, |mission| mission.title.into()),
+        ),
+        ("objective", scene(|s| s.objective.as_str()).into()),
+        ("failure", scene(|s| s.failure.as_str()).into()),
+        ("radio", game.scene().is_none_or(|s| s.radio).into()),
         ("weapons", weapons.into()),
         ("players", players.into()),
     ]));
