@@ -2,7 +2,9 @@
 
 use crate::{game::Game, scenery::Scenery};
 use bevy::{
+    asset::RenderAssetUsages,
     math::{ivec2, vec3},
+    mesh::{Indices, PrimitiveTopology},
     prelude::*,
 };
 use sim::{
@@ -84,6 +86,7 @@ pub fn furnish(
     let steel = paint(Color::srgb(0.36, 0.38, 0.4), 0.7, 0.0);
     let yellow = paint(Color::srgb(0.75, 0.52, 0.1), 0.1, 0.0);
     let olive = paint(Color::srgb(0.2, 0.23, 0.13), 0.2, 0.0);
+    let paper = paint(Color::srgb(0.8, 0.77, 0.68), 0.0, 0.0);
     let black = paint(Color::srgb(0.03, 0.03, 0.03), 0.0, 0.0);
     let lamp = paint(Color::srgb(1.0, 0.55, 0.15), 0.0, 6.0);
     let build = |commands: &mut Commands,
@@ -145,6 +148,26 @@ pub fn furnish(
                     place,
                 );
             }
+            Prop::Key => {
+                let board = (vec3(0.5, 0.3, 0.03), vec3(0.0, 1.5, 0.02));
+                let hooks = (-1..=1).map(|i| {
+                    let x = i as f32 * 0.15;
+                    (vec3(0.02, 0.02, 0.05), vec3(x, 1.57, 0.05))
+                });
+                let tag = (vec3(0.07, 0.11, 0.012), vec3(0.0, 1.5, 0.07));
+                build(commands, vec![board], &olive, place);
+                build(commands, hooks.collect(), &steel, place);
+                build(commands, vec![tag], &yellow, place);
+            }
+            Prop::Register => {
+                let top = (vec3(1.5, 0.06, 0.6), vec3(0.0, 0.86, 0.34));
+                let sides = [-0.68, 0.68].map(|x| (vec3(0.06, 0.84, 0.56), vec3(x, 0.42, 0.34)));
+                let book = (vec3(0.44, 0.07, 0.32), vec3(0.0, 0.92, 0.36));
+                let pages = (vec3(0.4, 0.02, 0.29), vec3(0.0, 0.965, 0.36));
+                build(commands, vec![top, sides[0], sides[1]], &olive, place);
+                build(commands, vec![book], &black, place);
+                build(commands, vec![pages], &paper, place);
+            }
             Prop::Stretcher => {
                 let place = Transform::from_xyz(middle.x, PARKED, middle.y);
                 let stretcher = litter.build(commands);
@@ -163,12 +186,93 @@ pub fn furnish(
             }
         }
     }
+    let cloth = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.78, 0.79, 0.76),
+        perceptual_roughness: 0.95,
+        reflectance: 0.1,
+        double_sided: true,
+        cull_mode: None,
+        ..default()
+    });
+    let hung = meshes.add(sheet());
+    for (from, to) in mission.rails {
+        let (from, to) = (tile_center((*from).into()), tile_center((*to).into()));
+        let middle = (from + to) / 2.0;
+        let length = from.distance(to);
+        let place = Transform::from_xyz(middle.x, SHEET_TOP + 0.05, middle.y)
+            .with_rotation(Quat::from_rotation_y(sim::yaw_towards(to - from)));
+        let pipe = (vec3(0.05, 0.05, length), Vec3::ZERO);
+        build(commands, vec![pipe], &steel, place);
+    }
+    for i in 0..map.sheets().count() + mission.rails.len() {
+        commands.spawn((
+            Scenery,
+            Sheet(i),
+            Mesh3d(hung.clone()),
+            MeshMaterial3d(cloth.clone()),
+            Transform::from_scale(Vec3::ZERO),
+        ));
+    }
     for carriers in mission.stretchers {
         let stretcher = litter.build(commands);
         let carried = Carried {
             carriers: *carriers,
         };
         commands.entity(stretcher).insert(carried);
+    }
+}
+
+/// How high sheets hang, and how far down they reach.
+const SHEET_TOP: f32 = 2.6;
+const SHEET_BOTTOM: f32 = 0.35;
+
+/// One of the sheets that are in the room, counted along the rails.
+#[derive(Component)]
+pub struct Sheet(usize);
+
+/// A piece of cloth in folds, one metre long and high, hanging down from the
+/// origin along the x axis.
+fn sheet() -> Mesh {
+    const FOLDS: u32 = 32;
+    let mut positions = Vec::new();
+    let mut normals = Vec::new();
+    let mut indices = Vec::new();
+    for i in 0..=FOLDS {
+        let x = i as f32 / FOLDS as f32;
+        let phase = x * 26.0;
+        // The folds open out towards the hem.
+        for (y, depth) in [(0.0, 0.025), (-1.0, 0.07)] {
+            positions.push([x - 0.5, y, phase.sin() * depth]);
+            let slope = phase.cos() * depth * 26.0 / 1.9;
+            normals.push(vec3(-slope, 0.0, 1.0).normalize().to_array());
+        }
+        if i > 0 {
+            let at = i * 2;
+            indices.extend([at - 2, at - 1, at, at, at - 1, at + 1]);
+        }
+    }
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD,
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+    .with_inserted_indices(Indices::U32(indices))
+}
+
+pub fn move_sheets(game: Res<Game>, mut hung: Query<(&Sheet, &mut Transform)>) {
+    let sheets: Vec<(Vec2, Vec2)> = game.map.sheets().collect();
+    for (sheet, mut transform) in &mut hung {
+        let Some((from, to)) = sheets.get(sheet.0).copied() else {
+            transform.scale = Vec3::ZERO;
+            continue;
+        };
+        let middle = (from + to) / 2.0;
+        let turn = sim::yaw_towards(to - from) + FRAC_PI_2;
+        let length = from.distance(to).max(0.001);
+        *transform = Transform::from_xyz(middle.x, SHEET_TOP, middle.y)
+            .with_rotation(Quat::from_rotation_y(turn))
+            .with_scale(vec3(length, SHEET_TOP - SHEET_BOTTOM, 1.0));
     }
 }
 

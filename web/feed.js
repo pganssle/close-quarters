@@ -18,6 +18,11 @@ const PLACES = {
     line: "The hospital line is down. There's a working phone on the roof.",
     clock: [7, 10],
   },
+  Laundry: {
+    name: "Municipal Laundry",
+    line: "The hospital sent its linen here in the siege, and its paperwork with it.",
+    clock: [8, 30],
+  },
 };
 
 const CAPTIONS = {
@@ -42,6 +47,8 @@ const CAPTIONS = {
   shutter: "Shutter rattles",
   taps: "Two taps",
   ring: "Telephone rings",
+  bell: "Warning bell",
+  press: "Presses running",
   static: "Static",
   lift: "Someone picks up",
   wheels: "Wheels on paving",

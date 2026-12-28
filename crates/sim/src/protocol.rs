@@ -86,6 +86,10 @@ pub struct Scene {
     pub captives: Vec<PlayerId>,
     /// Whether dispatch can be reached.
     pub radio: bool,
+    /// Whether machines drown out steps.
+    pub loud: bool,
+    /// Seconds that the mission has been going on.
+    pub clock: f32,
     /// Why the last checkpoint is about to be restored, if there is more to
     /// say than that the player died.
     pub failure: String,

@@ -250,6 +250,66 @@ fn dying_on_the_roof_starts_the_call_over() {
 }
 
 #[test]
+fn lost_property_can_be_completed() {
+    let mut player = play(3);
+    player.follow_until(300, Player::finished);
+    assert_eq!(player.checkpoints(), 3);
+    assert_eq!(
+        player.heard("Tell me when I get there. I've shut my eyes."),
+        1
+    );
+}
+
+#[test]
+fn dying_in_the_cage_leads_back_to_the_first_number() {
+    let mut player = play(3);
+    player.follow_until(300, |p| p.objective() == "Hold the door");
+    let mut ticks = 0;
+    while player.now.own.respawn.is_none() {
+        player.act(Input::default());
+        ticks += 1;
+        assert!(ticks < 180 * SECOND, "nobody attacks");
+    }
+    while player.now.own.respawn.is_some() {
+        player.follow();
+    }
+    assert_eq!(player.objective(), "Hold the door");
+    assert!(player.position("Door 1").is_none());
+    player.follow_until(300, Player::finished);
+}
+
+#[test]
+fn sheets_hide_people_for_a_second_or_so() {
+    let mut map = Map::load(Map::CAMPAIGN + 3);
+    let (from, to) = (IVec2::new(2, 5), IVec2::new(12, 5));
+    let (from, to) = (tile_center(from), tile_center(to));
+    let hidden = (0..600).filter(|tick| {
+        map.time = *tick as f32 / 60.0;
+        !map.can_see(from, to)
+    });
+    // Out of ten seconds.
+    assert!((180..260).contains(&hidden.count()));
+}
+
+#[test]
+fn a_bell_rings_before_the_presses_drown_out_steps() {
+    let mut player = play(3);
+    let sounds = |p: &Player, sound: &str| {
+        let made = |e: &&Event| matches!(e, Event::Sound { name, .. } if name == sound);
+        p.events.iter().filter(made).count()
+    };
+    while sounds(&player, "bell") == 0 {
+        assert!(!player.now.scene.as_ref().unwrap().loud);
+        player.act(Input::default());
+    }
+    assert_eq!(sounds(&player, "press"), 0);
+    for _ in 0..3 * SECOND {
+        player.act(Input::default());
+    }
+    assert!(player.now.scene.as_ref().unwrap().loud && sounds(&player, "press") > 0);
+}
+
+#[test]
 fn the_first_shot_goes_over_vales_head() {
     let mut player = play(0);
     let from = player.me().pos;

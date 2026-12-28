@@ -101,7 +101,14 @@ pub struct Map {
     pub actors: Vec<(Actor, Vec2)>,
     /// The mission of the campaign that takes place here, if any.
     pub mission: Option<&'static Mission>,
+    /// Seconds that sheets have been moving along their rails.
+    pub time: f32,
 }
+
+/// Speed, length and distance of the sheets on an overhead rail, in metres.
+const SHEET_SPEED: f32 = 1.5;
+const SHEET_LENGTH: f32 = 1.9;
+const SHEET_SPACING: f32 = 5.2;
 
 struct Source {
     name: &'static str,
@@ -216,18 +223,48 @@ const TUTORIAL: Source = Source {
 ####################################################################################",
 };
 
+/// Maps that only missions of the campaign use.
+const PLACES: [Source; 1] = [Source {
+    name: "Laundry",
+    theme: Theme {
+        surface: Surface::Brick,
+        sky: [0.10, 0.11, 0.12],
+        ambient: 0.9,
+        indoor: true,
+    },
+    // Three aisles between sorting racks, and the dispatch cage in the east.
+    rows: "
+######################
+#...................+#
+#......c=....c=......#
+#...####=#####=###...#
+#...####=#####=#######
+#.......=.....=..#...#
+#.....c.=..c..=......#
+#.......=.....=..#...#
+#...####=#####=#######
+#...####=#####=###...#
+#......c=....c=......#
+#a..................+#
+######################",
+}];
+
 impl Map {
     /// Number of the tutorial, which is not part of the rotation.
     pub const TUTORIAL: usize = usize::MAX;
     pub const COUNT: usize = SOURCES.len();
     /// Number of the first mission of the campaign. The others follow.
     pub const CAMPAIGN: usize = 1 << 16;
+    /// Places that only missions go to.
+    pub const LAUNDRY: usize = 1 << 15;
 
     /// Loads a built-in map. Out-of-range numbers wrap, so that a rotation can
     /// simply keep counting.
     pub fn load(index: usize) -> Self {
         let source = if index == Self::TUTORIAL {
             &TUTORIAL
+        } else if (Self::LAUNDRY..Self::CAMPAIGN).contains(&index) {
+            &PLACES[index - Self::LAUNDRY]
         } else if index >= Self::CAMPAIGN {
             let missions = campaign::MISSIONS;
             return Self::stage(&missions[(index - Self::CAMPAIGN) % missions.len()]);
@@ -262,6 +299,7 @@ impl Map {
             gates: Vec::new(),
             actors: Vec::new(),
             mission: None,
+            time: 0.0,
         };
         for (z, row) in rows.iter().enumerate() {
             assert_eq!(row.len(), size.x as usize, "{name}: row {z} is ragged");
@@ -463,7 +501,27 @@ impl Map {
     pub fn can_see(&self, from: Vec2, to: Vec2) -> bool {
         let line = to - from;
         let distance = line.length();
-        distance < 1e-4 || self.raycast(from, line / distance, distance) >= distance
+        distance < 1e-4
+            || self.raycast(from, line / distance, distance) >= distance
+                && !self.sheets().any(|(a, b)| crosses(from, to, a, b))
+    }
+
+    /// Where sheets hang right now, from one end to the other. They stop
+    /// nobody and no bullet, but nobody can see through them.
+    pub fn sheets(&self) -> impl Iterator<Item = (Vec2, Vec2)> {
+        let rails = self.mission.map_or(&[][..], |mission| mission.rails);
+        rails.iter().flat_map(|(from, to)| {
+            let from = tile_center(IVec2::from(*from));
+            let line = tile_center(IVec2::from(*to)) - from;
+            let (length, dir) = (line.length(), line.normalize_or_zero());
+            let first = (self.time * SHEET_SPEED).rem_euclid(SHEET_SPACING) - SHEET_SPACING;
+            (0..)
+                .map(move |i| first + i as f32 * SHEET_SPACING)
+                .take_while(move |start| *start < length)
+                .map(move |start| (start.max(0.0), (start + SHEET_LENGTH).min(length)))
+                .filter(|(start, end)| end > start)
+                .map(move |(start, end)| (from + dir * start, from + dir * end))
+        })
     }
 
     /// The next point to walk to on a shortest path, or `None` if there is no
@@ -494,6 +552,14 @@ impl Map {
         }
         None
     }
+}
+
+/// Whether the line from `a` to `b` crosses the one from `c` to `d`.
+fn crosses(a: Vec2, b: Vec2, c: Vec2, d: Vec2) -> bool {
+    let sides = |p: Vec2, q: Vec2, r: Vec2, s: Vec2| {
+        (q - p).perp_dot(r - p) * (q - p).perp_dot(s - p) < 0.0
+    };
+    sides(a, b, c, d) && sides(c, d, a, b)
 }
 
 pub fn tile_of(pos: Vec2) -> IVec2 {

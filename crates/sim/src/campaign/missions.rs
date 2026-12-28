@@ -1,9 +1,14 @@
 //! The missions, in order. `docs/campaign.md` tells the story behind them.
 
 use super::{At, Beat, Do::*, Gate, Goal, Mission, Order, Part, Prop, Side, When::*};
-use crate::Weapon;
+use crate::{Map, Weapon};
 
-pub const MISSIONS: &[Mission] = &[MORNING_CHECK, VISITING_HOURS, THE_LONG_WAY_HOME];
+pub const MISSIONS: &[Mission] = &[
+    MORNING_CHECK,
+    VISITING_HOURS,
+    THE_LONG_WAY_HOME,
+    LOST_PROPERTY,
+];
 
 const VALE: &str = "Vale";
 const SAYE: &str = "Saye";
@@ -42,6 +47,8 @@ const MORNING_CHECK: Mission = Mission {
         ((17, 9), Gate::Door, false),
     ],
     props: &[(Prop::Switch, (16, 8))],
+    rails: &[],
+    presses: None,
     stretchers: &[],
     mercy: 0.5,
     cast: &[
@@ -210,6 +217,8 @@ const VISITING_HOURS: Mission = Mission {
         (Prop::Stretcher, (7, 1)),
         (Prop::Stretcher, (12, 1)),
     ],
+    rails: &[],
+    presses: None,
     stretchers: &[(PORTER, ORDERLY)],
     mercy: 0.5,
     cast: &[
@@ -345,6 +354,8 @@ const THE_LONG_WAY_HOME: Mission = Mission {
     facing: (10, 11),
     gates: &[],
     props: &[(Prop::Telephone, PHONE)],
+    rails: &[],
+    presses: None,
     stretchers: &[],
     mercy: 0.5,
     cast: &[
@@ -520,6 +531,170 @@ const THE_LONG_WAY_HOME: Mission = Mission {
         Beat {
             name: "",
             when: &[After("radio", 1.0), Quiet],
+            then: &[Win],
+        },
+    ],
+};
+
+// The laundry: three aisles from west to east, joined by two gaps in the
+// racks that the sheets come through. The register is in the cage behind the
+// middle aisle, and the key to that on the south wall.
+
+const KEY: At = (12, 11);
+const CAGE_DOOR: At = (17, 6);
+const REGISTER: At = (19, 6);
+
+const LOST_PROPERTY: Mission = Mission {
+    title: "Lost property",
+    map: Map::LAUNDRY,
+    start: (1, 6),
+    facing: (4, 6),
+    gates: &[(CAGE_DOOR, Gate::Grille, false)],
+    props: &[(Prop::Key, KEY), (Prop::Register, REGISTER)],
+    rails: &[((8, 1), (8, 11)), ((14, 11), (14, 1))],
+    presses: Some((11, 6)),
+    stretchers: &[],
+    mercy: 0.5,
+    cast: &[
+        soldier("Top aisle", (19, 3), 61),
+        soldier("Middle aisle", (15, 2), 62),
+        soldier("Bottom aisle", (19, 9), 63),
+        soldier("West", (1, 1), 64),
+        soldier("Door 1", (1, 10), 65),
+        soldier("Door 2", (19, 3), 66),
+        soldier("Door 3", (1, 2), 67),
+    ],
+    beats: &[
+        Beat {
+            name: "wake",
+            when: &[],
+            then: &[],
+        },
+        Beat {
+            name: "start",
+            when: &[After("wake", 2.8)],
+            then: &[
+                Say(
+                    VENN,
+                    "The ward register went down with the linen. It's on paper.",
+                ),
+                Goal("Reach the dispatch cage", Goal::At((16, 6))),
+            ],
+        },
+        Beat {
+            name: "",
+            when: &[After("start", 3.0)],
+            then: &[Enter("Top aisle", Order::Hunt)],
+        },
+        // Seen between two sheets, if at all.
+        Beat {
+            name: "",
+            when: &[After("start", 1.0)],
+            then: &[Enter("Middle aisle", Order::Guard((15, 5)))],
+        },
+        Beat {
+            name: "",
+            when: &[After("wake", 13.2)],
+            then: &[Say(VALE, "That's the bell. We won't hear a thing now.")],
+        },
+        Beat {
+            name: "locked",
+            when: &[After("start", 0.0), In(((15, 5), (16, 7)))],
+            then: &[
+                Checkpoint,
+                Sound("click", Some(CAGE_DOOR)),
+                Call(VALE, "Locked. The key used to hang on the south wall."),
+                Goal("Find the key", Goal::At(KEY)),
+            ],
+        },
+        Beat {
+            name: "",
+            when: &[After("locked", 2.0)],
+            then: &[Enter("Bottom aisle", Order::Hunt)],
+        },
+        Beat {
+            name: "key",
+            when: &[After("locked", 0.0), In((KEY, KEY))],
+            then: &[
+                Sound("pickup", Some(KEY)),
+                Goal("Open the cage", Goal::At((16, 6))),
+                Enter("West", Order::Hunt),
+            ],
+        },
+        Beat {
+            name: "open",
+            when: &[After("key", 0.0), In(((16, 6), (16, 6)))],
+            then: &[
+                Open(&[CAGE_DOOR]),
+                Goal("Reach the register", Goal::At(REGISTER)),
+            ],
+        },
+        Beat {
+            name: "read",
+            when: &[After("open", 0.0), In((REGISTER, REGISTER))],
+            then: &[
+                Checkpoint,
+                Goal("Hold the door", Goal::Nowhere),
+                Order("Top aisle", Order::Hunt),
+                Order("Middle aisle", Order::Hunt),
+                Say(VALE, "Got it. Ward two. Six beds, east side."),
+            ],
+        },
+        Beat {
+            name: "",
+            when: &[After("read", 5.0)],
+            then: &[Enter("Door 1", Order::Hunt), Say(VENN, "Two. Go on.")],
+        },
+        Beat {
+            name: "",
+            when: &[After("read", 10.0)],
+            then: &[Say(VALE, "Ward five. Third Company. That's us.")],
+        },
+        Beat {
+            name: "",
+            when: &[After("read", 16.0)],
+            then: &[Enter("Door 2", Order::Hunt), Say(VENN, "Five. Next.")],
+        },
+        Beat {
+            name: "",
+            when: &[After("read", 24.0)],
+            then: &[
+                Enter("Door 3", Order::Hunt),
+                Say(VALE, "Ward eleven. K. Saye."),
+            ],
+        },
+        Beat {
+            name: "last number",
+            when: &[
+                After("read", 32.0),
+                Down("Door 1"),
+                Down("Door 2"),
+                Down("Door 3"),
+            ],
+            then: &[
+                Say(VENN, "Eleven. That's the last one."),
+                Goal("", Goal::Nowhere),
+                Checkpoint,
+            ],
+        },
+        Beat {
+            name: "taps",
+            when: &[After("last number", 1.0), Quiet],
+            then: &[Sound("taps", None)],
+        },
+        Beat {
+            name: "saye",
+            when: &[After("taps", 1.0)],
+            then: &[
+                Say(SAYE, "It's me. He's walking me to the bridge."),
+                Say(SAYE, "I've got a charge on my back."),
+                Say(SAYE, "Tell me when I get there. I've shut my eyes."),
+                Say(VALE, "I'll tell you."),
+            ],
+        },
+        Beat {
+            name: "",
+            when: &[After("saye", 1.0), Quiet],
             then: &[Win],
         },
     ],

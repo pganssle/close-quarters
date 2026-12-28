@@ -23,6 +23,12 @@ const WARNING: f32 = 1.3;
 const WARN_AGAIN: f32 = 4.4;
 /// How far beside Vale those shots go.
 const WIDE: f32 = 1.0;
+/// Seconds from the bell until the presses start, how long they run, and how
+/// long they rest before the next bell.
+const BELL: f32 = 2.0;
+const PRESSING: f32 = 11.0;
+const PRESS_REST: f32 = 13.0;
+const PRESS_STROKE: f32 = 1.1;
 /// Metres someone walks between the sounds they make while they do.
 const NOISE_INTERVAL: f32 = 2.6;
 
@@ -126,6 +132,18 @@ impl Stage {
             Some(Actor::Cast(i)) => Some(self.mission.cast[i].side),
             _ => None,
         }
+    }
+
+    /// Seconds since the last bell.
+    fn since_bell(&self) -> f32 {
+        (self.script.clock - PRESS_REST).rem_euclid(BELL + PRESSING + PRESS_REST)
+    }
+
+    fn loud(&self) -> bool {
+        let running = BELL..BELL + PRESSING;
+        self.mission.presses.is_some()
+            && self.script.clock > PRESS_REST
+            && running.contains(&self.since_bell())
     }
 
     /// How much of the damage someone takes from a shot.
@@ -258,7 +276,9 @@ impl World {
         for p in &mut self.players {
             p.keep_supplied();
         }
+        self.map.time = stage.script.clock;
         self.rattle(&mut stage, dt);
+        self.press(&stage, dt);
         if self.patient().is_some_and(|p| !p.alive()) {
             stage.failed = Some(("", RESPAWN_DELAY));
         }
@@ -420,6 +440,30 @@ impl World {
         });
     }
 
+    /// Rings the bell and runs the presses.
+    fn press(&mut self, stage: &Stage, dt: f32) {
+        let Some(at) = stage
+            .mission
+            .presses
+            .filter(|_| stage.script.clock > PRESS_REST)
+        else {
+            return;
+        };
+        let now = stage.since_bell();
+        let stroke = |time: f32| ((time - BELL) / PRESS_STROKE).floor();
+        let name = if now < dt {
+            "bell"
+        } else if stage.loud() && stroke(now) > stroke(now - dt) {
+            "press"
+        } else {
+            return;
+        };
+        self.events.push(Event::Sound {
+            name: name.to_owned(),
+            at: Some(center(at)),
+        });
+    }
+
     /// Makes the sounds that go on in the background.
     fn rattle(&mut self, stage: &mut Stage, dt: f32) {
         if let Some((name, at, seconds, left)) = &mut stage.script.ringing {
@@ -462,6 +506,7 @@ impl World {
                 targets.push((p.id, p.stand()));
             }
         }
+        let loud = stage.loud();
         let there: Vec<bool> = self.pickups.iter().map(|left| *left == 0.0).collect();
         let pos_of: Vec<Option<Vec2>> = stage
             .script
@@ -517,7 +562,7 @@ impl World {
                         weapon: p.weapon,
                         slots: &p.slots,
                         enemies: &targets,
-                        noise: p.noise.take(),
+                        noise: p.noise.take().filter(|_| !loud),
                     };
                     let mut input = brain.think(&senses, &mut self.rng, dt);
                     let fighting = brain.has_target();
@@ -579,6 +624,8 @@ impl World {
             friends: on(Side::Friend),
             captives: on(Side::Captive),
             radio: script.radio,
+            loud: stage.loud(),
+            clock: script.clock,
             failure: stage.failed.map_or("", |(reason, _)| reason).to_owned(),
         })
     }

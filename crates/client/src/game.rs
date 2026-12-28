@@ -565,8 +565,11 @@ impl Game {
                 Floor::Metal => "step-metal",
                 Floor::Water => "step-water",
             };
-            let volume = if id == self.me { 0.45 } else { 1.0 };
-            self.sound_at(name, at, volume * (1.0 - 0.65 * duck));
+            // Machines can be louder than any step.
+            if !self.scene().is_some_and(|scene| scene.loud) {
+                let volume = if id == self.me { 0.45 } else { 1.0 };
+                self.sound_at(name, at, volume * (1.0 - 0.65 * duck));
+            }
         }
     }
 }
@@ -620,6 +623,10 @@ pub fn receive(
                 let quietly = game.snapshot.is_none()
                     || events.iter().any(|e| matches!(e, Event::Spawned { .. }));
                 let gates = std::mem::take(&mut snapshot.gates);
+                let clock = snapshot.scene.as_ref().map_or(0.0, |scene| scene.clock);
+                if (game.map.time - clock).abs() > 0.15 {
+                    game.map.time = clock;
+                }
                 game.snapshot = Some(snapshot);
                 game.move_gates(&gates, quietly);
                 for event in &events {
@@ -636,6 +643,9 @@ pub fn receive(
 
     let dt = time.delta_secs();
     game.talking -= dt;
+    if game.snapshot.is_some() && game.map.mission.is_some() {
+        game.map.time += dt;
+    }
     game.since_hum += dt;
     if game.since_hum > HUM_INTERVAL && !game.asleep && game.in_tutorial() {
         game.since_hum = 0.0;

@@ -320,7 +320,9 @@ pub fn show_gate(
         return;
     };
     let (color, intensity) = if game.map.mission.is_some() {
-        (Color::srgb(1.0, 0.7, 0.35), 90_000.0)
+        // Not in Vale's face.
+        let near = ((at.distance(game.pos) - 1.5) / 3.0).clamp(0.0, 1.0);
+        (Color::srgb(1.0, 0.7, 0.35), 90_000.0 * near)
     } else {
         (GATE_COLOR, 300_000.0)
     };

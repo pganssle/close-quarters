@@ -951,6 +951,14 @@ window.shell = (() => {
           for (let i = 0; i < 8; i++) tone(to, at + i * 0.045, 0.28, 0.07, "triangle", i % 2 ? 1180 : 1420);
         }
       },
+      bell(to) {
+        for (let i = 0; i < 14; i++) tone(to, i * 0.1, 0.4, 0.09, "square", i % 2 ? 880 : 905);
+      },
+      press(to) {
+        tone(to, 0, 1.6, 0.3, "sine", 72, 38);
+        hiss(to, 0, 1.0, 0.22, "lowpass", 900, 180);
+        hiss(to, 0.35, 0.9, 0.6, "highpass", 2600, 4200);
+      },
       static(to) {
         hiss(to, 0, 0.6, 0.9, "bandpass", 2600, 900, 0.5);
         hiss(to, 0.35, 0.5, 0.25, "highpass", 3800, 5200);

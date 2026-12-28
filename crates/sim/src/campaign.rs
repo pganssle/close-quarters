@@ -28,6 +28,10 @@ pub struct Mission {
     /// they start out open.
     pub gates: &'static [(At, Gate, bool)],
     pub props: &'static [(Prop, At)],
+    /// Overhead rails from one tile to another, on which sheets go round.
+    pub rails: &'static [(At, At)],
+    /// Machines that drown out every step while they run, after a bell.
+    pub presses: Option<At>,
     /// Who carries stretchers: the one in front and the one behind.
     pub stretchers: &'static [(&'static str, &'static str)],
     /// How much of the damage from others Vale and friends take. Unlike in a
@@ -51,6 +55,10 @@ pub enum Prop {
     /// Goes on the wall next to its tile, and lights up when it is the goal.
     Switch,
     Telephone,
+    /// Hangs on a hook on the wall.
+    Key,
+    /// Lies on a desk.
+    Register,
     /// Stands on the ground after it has been carried there.
     Stretcher,
 }
