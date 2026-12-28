@@ -152,17 +152,17 @@ canvas { display: block; outline: none; }
 .copy button { white-space: nowrap; }
 #returned { left: 50%; translate: -50% -50%; }
 
-#settings { inset: 0; margin: auto; translate: none; height: fit-content; max-height: 90vh; border: 0;
+:is(#settings, #credits) { inset: 0; margin: auto; translate: none; height: fit-content; max-height: 90vh; border: 0;
   color: inherit; background: var(--dark); }
-#settings::backdrop { background: #0008; }
+:is(#settings, #credits)::backdrop { background: #0008; }
 #settings input { width: 100%; accent-color: var(--accent); }
-#settings h3 { margin: 18px 0 8px; font-size: 1.15rem; }
+:is(#settings, #credits) h3 { margin: 18px 0 8px; font-size: 1.15rem; }
 #settings dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 24px; margin: 0 0 18px; }
 #settings dt { font-weight: 600; }
 #settings dd { margin: 0; color: var(--dim); }
 #settings .check { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
 #settings .check input { width: 18px; height: 18px; }
-#settings form button { width: 100%; }
+:is(#settings, #credits) form button { width: 100%; }
 
 #designer h2 { margin: 0 0 4px; font-size: 1.6rem; }
 #designer h3 { margin: 16px 0 6px; font-size: 1.1rem; }
@@ -184,3 +184,7 @@ canvas { display: block; outline: none; }
 #saved-looks .use { flex: 1; display: flex; align-items: center; gap: 5px; }
 #saved-looks .use[aria-pressed=true] { outline: 2px solid var(--ink); outline-offset: -2px; }
 #saved-looks i { width: 14px; height: 14px; border-radius: 50%; }
+#credits { max-height: 88vh; overflow-y: auto; }
+#credits ul { margin: 0 0 14px; padding: 0; list-style: none; }
+#credits li { margin-bottom: 5px; }
+#credits a { display: block; color: inherit; font-weight: 700; }

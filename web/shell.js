@@ -68,6 +68,7 @@ window.shell = (() => {
   for (const button of document.querySelectorAll(".open-settings")) {
     button.addEventListener("click", () => $("settings").showModal());
   }
+  $("open-credits").addEventListener("click", () => $("credits").showModal());
 
   // The game says what there is to choose from, one choice per byte.
   const designer = (() => {
