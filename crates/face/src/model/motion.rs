@@ -2,12 +2,49 @@
 //! directly from the bind pose. The renderer only has to apply the world
 //! transform once, regardless of how many layers of clothing a person wears.
 use super::{BONES, Cut, Item, Kit, bone::*};
-use glam::{Quat, Vec3};
+use glam::{Mat3, Quat, Vec3};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
+
+const STRIDE: f32 = 1.62;
 
 pub type Weights = (Vec<[u16; 4]>, Vec<[f32; 4]>);
 
+// The mesh has one rigid bone per hand. The fingers are splayed in the
+// source pose. Express them in a palm frame so we can curl them once at
+// spawn around a grip of radius 25 mm, without per-frame finger joints.
+fn palm(sign: f32) -> Quat {
+    let z = Vec3::new(sign * 0.158, -0.602, 0.782).normalize();
+    let y = Vec3::new(-sign * 0.496, 0.637, 0.590);
+    let x = y.cross(z).normalize();
+    Quat::from_mat3(&Mat3::from_cols(x, z.cross(x), z)).inverse()
+}
+
 impl Kit {
+    pub fn close_hands(&self, mesh: &mut [Vec3]) {
+        for side in 0..2 {
+            let sign = if side == 0 { 1.0 } else { -1.0 };
+            let frame = palm(sign);
+            let wrist = mesh[self.vertices + HAND + side];
+            for (v, bones) in mesh.iter_mut().zip(&self.bones) {
+                if !bones.contains(&((HAND + side) as u8)) {
+                    continue;
+                }
+                let mut p = frame * (*v - wrist);
+                let length = p.z - 0.072;
+                if length <= 0.0 {
+                    continue;
+                }
+                let angle = (length / 0.026).min(3.45);
+                let (sin, cos) = angle.sin_cos();
+                let radius = 0.014 + sign * p.x;
+                p.x = sign * (radius * cos - 0.014);
+                p.z = 0.072 + radius * sin;
+                p.y *= 1.0 - 0.33 * (length / 0.06).min(1.0);
+                *v = wrist + frame.inverse() * p;
+            }
+        }
+    }
+
     pub fn skeleton(&self, person: &[Vec3]) -> Skeleton {
         Skeleton(std::array::from_fn(|i| person[self.vertices + i]))
     }
@@ -71,14 +108,26 @@ pub struct Motion {
     /// One full cycle per pair of steps. Direction includes the gait blend.
     pub cycle: f32,
     pub travel: Vec3,
+    pub run: f32,
     pub breath: f32,
     pub turn: f32,
     pub airborne: f32,
     pub compression: f32,
+    pub duck: f32,
+    /// Eye displacement in unscaled model metres.
+    pub duck_depth: f32,
+    pub healing: f32,
     pub recoil: f32,
     pub reload: f32,
     pub hit: f32,
     pub fall: f32,
+}
+
+impl Motion {
+    /// A longer stride at a sprint keeps cadence below three cycles per second.
+    pub fn stride(self) -> f32 {
+        (STRIDE + 0.56 * self.run) * (1.0 - 0.55 * self.duck)
+    }
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -111,7 +160,12 @@ fn bend(
     pole: Vec3,
     end: Quat,
 ) {
-    let [a, b, c] = [upper, upper + 2, upper + 4].map(|i| rest[i]);
+    let (middle, end_bone) = if upper < UPPER_LEG {
+        (LOWER_ARM + upper - UPPER_ARM, HAND + upper - UPPER_ARM)
+    } else {
+        (LOWER_LEG + upper - UPPER_LEG, FOOT + upper - UPPER_LEG)
+    };
+    let [a, b, c] = [upper, middle, end_bone].map(|i| rest[i]);
     let root = joints[upper].point(a);
     let (u, v) = (a.distance(b), b.distance(c));
     let dir = (goal - root).normalize_or(Vec3::Z);
@@ -119,13 +173,32 @@ fn bend(
         .distance(root)
         .clamp((u - v).abs() + 0.0001, u + v - 0.0001);
     let along = (u * u - v * v + d * d) / (2.0 * d);
-    let across = (pole - dir * pole.dot(dir)).normalize_or(dir.any_orthonormal_vector());
-    let hinge = root + dir * along + across * (u * u - along * along).max(0.0).sqrt();
+    let mut across = (pole - dir * pole.dot(dir)).normalize_or(dir.any_orthonormal_vector());
+    let radius = (u * u - along * along).max(0.0).sqrt();
+    if upper >= UPPER_LEG && radius > 0.0001 {
+        // A deep crouch can put the knee below the sole. Rotate the bend
+        // plane around the hip-to-ankle axis until the knee clears the floor.
+        let min_y = (c.y - root.y - dir.y * along) / radius;
+        let up = Vec3::Y - dir * dir.y;
+        if across.y < min_y && up.length_squared() > 0.0001 {
+            let amount = (min_y / up.length()).clamp(-1.0, 1.0);
+            let side = if upper == UPPER_LEG { 1.0 } else { -1.0 };
+            let up = up.normalize();
+            let horizontal = dir.cross(up);
+            let out = if horizontal.x * side < 0.0 {
+                -horizontal
+            } else {
+                horizontal
+            };
+            across = up * amount + out * (1.0 - amount * amount).sqrt();
+        }
+    }
+    let hinge = root + dir * along + across * radius;
     let tip = root + dir * d;
     let aim = |from: Vec3, to: Vec3| Quat::from_rotation_arc(from.normalize(), to.normalize());
     joints[upper] = Joint::at(a, root, aim(b - a, hinge - root));
-    joints[upper + 2] = Joint::at(b, hinge, aim(c - b, tip - hinge));
-    joints[upper + 4] = Joint::at(c, tip, end);
+    joints[middle] = Joint::at(b, hinge, aim(c - b, tip - hinge));
+    joints[end_bone] = Joint::at(c, tip, end);
 }
 
 impl Skeleton {
@@ -138,18 +211,20 @@ impl Skeleton {
         let bounce = (2.0 * phase).cos() * moving;
         let down = m.compression;
         let fall = m.fall;
-        let pelvis = r[0]
+        let mut pelvis = r[0]
             + Vec3::new(
                 0.024 * sway,
                 -0.035 - 0.03 * moving - 0.021 * bounce - 0.22 * down - 0.08 * m.airborne,
-                -0.085 * down,
+                -0.085 * down - 0.26 * m.duck,
             );
         j[0] = Joint::at(
             r[0],
             pelvis,
-            Quat::from_rotation_y(0.11 * phase.cos() * m.travel.z),
+            Quat::from_rotation_x(0.85 * m.duck)
+                * Quat::from_rotation_y(0.11 * phase.cos() * m.travel.z),
         );
-        let lean = 0.09 + 0.13 * m.travel.z + 0.31 * down - 0.14 * m.hit - 0.09 * m.recoil;
+        let lean =
+            0.09 + 1.40 * m.duck + 0.13 * m.travel.z + 0.31 * down - 0.14 * m.hit - 0.09 * m.recoil;
         let chest = Quat::from_rotation_z(-0.12 * m.travel.x - 0.15 * m.hit)
             * Quat::from_rotation_x(lean + 0.014 * m.breath)
             * Quat::from_rotation_y(-0.20 - 0.10 * phase.cos() * m.travel.z + 0.14 * m.turn);
@@ -158,6 +233,15 @@ impl Skeleton {
             * Quat::from_rotation_x(0.04 + 0.32 * m.reload - 0.21 * m.hit + 0.4 * fall);
         j[NECK] = Joint::at(r[NECK], j[CHEST].point(r[NECK]), chest.slerp(head, 0.55));
         j[HEAD] = Joint::at(r[HEAD], j[NECK].point(r[HEAD]), head);
+
+        // Match the simulation's sight line even for different body proportions.
+        // Lower the hips only by the distance still left after folding the spine.
+        let eyes = super::EYES_AT;
+        let drop = m.duck * (m.duck_depth + j[HEAD].point(eyes).y - eyes.y);
+        pelvis.y -= drop;
+        for joint in &mut j[..=HEAD] {
+            joint.translation.y -= drop;
+        }
 
         let knife = grip == Grip::Knife;
         let long = matches!(grip, Grip::Shotgun | Grip::Rifle);
@@ -169,6 +253,7 @@ impl Skeleton {
             -0.025
         };
         let reload = m.reload;
+        let heal = m.healing;
         let kick = m.recoil;
         let shoulder = j[CHEST].point(r[UPPER_ARM + 1]);
         let mut hold = shoulder
@@ -182,12 +267,26 @@ impl Skeleton {
         } else {
             Vec3::new(0.0, 0.028 * kick, -0.055 * kick - 0.12 * reload)
         };
+        hold = hold.lerp(shoulder + Vec3::new(-0.035, -0.24, 0.26), heal);
         hold = hold.lerp(shoulder + Vec3::new(-0.24, -0.28, 0.09), fall);
         let aim = Quat::from_rotation_y(0.035 * sway - 0.45 * reload - 0.75 * fall)
             * Quat::from_rotation_x(
-                0.05 * moving + 0.05 * m.airborne - 0.19 * kick - 0.43 * reload,
+                0.82 * heal + 0.05 * moving + 0.05 * m.airborne - 0.19 * kick - 0.43 * reload,
             )
             * Quat::from_rotation_z(0.65 * reload);
+        let support = if long {
+            Vec3::new(0.072, -0.018, 0.18)
+        } else {
+            Vec3::new(0.024, -0.013, -0.079)
+        };
+        if !knife {
+            // Bring the gun in for shorter arms, keeping both grips attached.
+            let reach =
+                r[UPPER_ARM].distance(r[LOWER_ARM]) + r[LOWER_ARM].distance(r[HAND]) - 0.005;
+            let extension = hold + aim * support - j[CHEST].point(r[UPPER_ARM]);
+            let contact = (1.0 - heal) * (1.0 - fall) * (1.0 - reload);
+            hold += (extension.clamp_length_max(reach) - extension) * contact;
+        }
         // Grip centres in the source meshes, whose muzzles point along +x.
         let origin = match grip {
             Grip::Pistol => Vec3::new(-0.064, -0.008, 0.0),
@@ -204,11 +303,9 @@ impl Skeleton {
             let mut wrist = hold
                 + aim
                     * if right {
-                        Vec3::new(-0.025, -0.03, -0.072)
-                    } else if long {
-                        Vec3::new(0.038, -0.047, 0.133)
+                        Vec3::new(-0.016, 0.014, -0.072)
                     } else {
-                        Vec3::new(0.042, -0.05, -0.083)
+                        support
                     };
             if !right {
                 let hip = pelvis + Vec3::new(0.19, 0.07, 0.07);
@@ -216,10 +313,22 @@ impl Skeleton {
                 if knife {
                     wrist = hip + Vec3::new(0.04, 0.11, 0.19 - 0.1 * kick);
                 }
+                let neck = j[NECK].point(r[NECK]);
+                wrist = wrist.lerp(neck + Vec3::new(0.135, -0.045, 0.095), heal);
                 wrist = wrist.lerp(hip + Vec3::X * 0.24, fall);
             }
-            let fingers = Vec3::new(sign * 0.52, -0.58, 0.63).normalize();
-            let hand = aim * Quat::from_rotation_arc(fingers, Vec3::Z);
+            let frame = palm(sign);
+            let mut hand = aim * frame;
+            if !right {
+                // Turn the support palm up underneath a long gun.
+                if long {
+                    hand = aim
+                        * Quat::from_mat3(&Mat3::from_cols(Vec3::NEG_Y, Vec3::Z, Vec3::NEG_X))
+                        * frame;
+                }
+                let to_neck = Vec3::new(-0.75, 0.45, -0.5).normalize();
+                hand = hand.slerp(Quat::from_rotation_arc(Vec3::Z, to_neck) * frame, heal);
+            }
             bend(
                 r,
                 &mut j,
@@ -238,21 +347,24 @@ impl Skeleton {
             let leg = UPPER_LEG + side;
             let foot = r[FOOT + side];
             j[leg] = j[0];
-            let target =
-                foot + Vec3::new(
+            let kneel = if right { m.duck * m.duck } else { 0.0 };
+            let target = Vec3::new(0.0, 0.096, -0.40) * kneel
+                + foot
+                + Vec3::new(
                     -sign * 0.025,
-                    0.125 * lift * moving,
-                    sign * 0.065 * (1.0 - moving),
-                ) + m.travel * stride * 1.62
-                    + Vec3::new(0.0, 0.14 + sign * 0.07, sign * 0.18) * m.airborne;
+                    (0.125 + 0.12 * m.run) * lift * moving,
+                    sign * (0.065 * (1.0 - moving) + 0.115 * m.duck),
+                )
+                + m.travel * stride * m.stride()
+                + Vec3::new(0.0, 0.14 + sign * 0.07, sign * 0.18) * m.airborne;
             bend(
                 r,
                 &mut j,
                 leg,
                 target,
-                Vec3::new(sign * 0.17, 0.0, 1.0),
+                Vec3::new(sign * (0.17 + 0.12 * m.duck), 0.0, 1.0),
                 Quat::from_rotation_y(sign * 0.12)
-                    * Quat::from_rotation_x(0.38 * lift * moving + 0.3 * m.airborne),
+                    * Quat::from_rotation_x(0.38 * lift * moving + 0.3 * m.airborne + 0.78 * kneel),
             );
         }
         let mut pose = Pose { joints: j, weapon };
@@ -266,5 +378,177 @@ impl Skeleton {
             }
         }
         pose
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Look;
+
+    fn kit() -> Kit {
+        Kit::load(include_bytes!("../../../../assets/people/people.bin"))
+    }
+
+    #[test]
+    fn outfits_and_skin_have_normalized_influences_per_mesh_corner() {
+        let kit = kit();
+        for item in (0..super::super::OUTFITS)
+            .map(|i| Some(Item::Outfit(i)))
+            .chain([Some(Item::Shoes), None])
+        {
+            let cut = match item {
+                Some(i) => kit.cut(i, f32::NEG_INFINITY),
+                None => kit.bare_skin(0, f32::NEG_INFINITY, true),
+            };
+            let (ids, weights) = kit.weights(&cut, item);
+            assert_eq!(ids.len(), cut.corners.len());
+            for (j, w) in ids.into_iter().zip(weights) {
+                assert!(j.iter().all(|&b| usize::from(b) < BONES));
+                assert!(w.iter().all(|&n| n >= 0.0));
+                assert!(
+                    (w.iter().sum::<f32>() - 1.0).abs() < 0.001,
+                    "{item:?}: {w:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn hands_stay_on_the_weapon_while_moving_and_firing() {
+        let kit = kit();
+        for seed in 1..=16 {
+            let s = kit.skeleton(&kit.person(&Look::random(seed)));
+            for (grip, offset) in [
+                (Grip::Pistol, -0.064),
+                (Grip::Rifle, -0.30),
+                (Grip::Shotgun, -0.045),
+                (Grip::Knife, 0.0),
+            ] {
+                for frame in 0..24 {
+                    let cycle = frame as f32 / 24.0;
+                    let p = s.pose(
+                        Motion {
+                            cycle,
+                            travel: Vec3::Z,
+                            recoil: 1.0 - cycle,
+                            ..Motion::default()
+                        },
+                        grip,
+                    );
+                    let wrist = p.joints[HAND + 1].point(s.0[HAND + 1]);
+                    let distance = wrist.distance(p.weapon.point(Vec3::X * offset));
+                    assert!(
+                        (0.06..0.105).contains(&distance),
+                        "{seed} {frame} {distance}"
+                    );
+                    if matches!(grip, Grip::Shotgun | Grip::Rifle) {
+                        let support = p.joints[HAND].point(s.0[HAND]);
+                        let local = p.weapon.rotation.inverse() * (support - p.weapon.translation);
+                        assert!(
+                            (local.x - offset - 0.18).abs() < 0.001
+                                && (local.z.abs() - 0.072).abs() < 0.001,
+                            "{seed} {frame} {local:?}"
+                        );
+                    }
+                    for first in [UPPER_ARM, UPPER_ARM + 1, UPPER_LEG, UPPER_LEG + 1] {
+                        for b in [first, first + 2] {
+                            let child = s.0[b + 2];
+                            assert!(
+                                p.joints[b]
+                                    .point(child)
+                                    .distance(p.joints[b + 2].point(child))
+                                    < 0.0001
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn support_hand_leaves_the_rifle_for_treatment() {
+        let kit = kit();
+        let s = kit.skeleton(&kit.person(&Look::random(8)));
+        let p = s.pose(
+            Motion {
+                healing: 1.0,
+                ..Motion::default()
+            },
+            Grip::Rifle,
+        );
+        let neck = p.joints[NECK].point(s.0[NECK]);
+        let wrist = p.joints[HAND].point(s.0[HAND]);
+        assert!(wrist.distance(neck) < 0.18);
+        assert!(p.weapon.point(Vec3::X * 0.5).y < neck.y - 0.3);
+    }
+
+    #[test]
+    fn feet_and_weapon_return_to_the_same_pose_at_the_stride_boundary() {
+        let kit = kit();
+        let s = kit.skeleton(&kit.person(&Look::random(12)));
+        let at = |cycle| {
+            s.pose(
+                Motion {
+                    travel: Vec3::X,
+                    cycle,
+                    ..Motion::default()
+                },
+                Grip::Shotgun,
+            )
+        };
+        let (a, b) = (at(0.99999), at(0.00001));
+        for (i, rest) in s.0.iter().enumerate() {
+            assert!(a.joints[i].point(*rest).distance(b.joints[i].point(*rest)) < 0.001);
+        }
+        assert!(a.weapon.translation.distance(b.weapon.translation) < 0.001);
+    }
+
+    #[test]
+    fn planted_foot_holds_its_world_position() {
+        let k = kit();
+        let s = k.skeleton(&k.person(&Look::random(3)));
+        for dir in [Vec3::Z, Vec3::NEG_Z, Vec3::X] {
+            let at = |cycle| {
+                let p = s.pose(
+                    Motion {
+                        cycle,
+                        travel: dir,
+                        ..Motion::default()
+                    },
+                    Grip::Pistol,
+                );
+                p.joints[FOOT].point(s.0[FOOT]) + dir * cycle * STRIDE
+            };
+            assert!(at(0.15).distance(at(0.35)) < 0.01);
+        }
+    }
+
+    #[test]
+    fn full_crouch_matches_eye_height_for_different_builds() {
+        let kit = kit();
+        for seed in 1..=12 {
+            let person = kit.person(&Look::random(seed));
+            let s = kit.skeleton(&person);
+            let depth = 0.95 * kit.eye_height(&person) / 1.6;
+            let p = s.pose(
+                Motion {
+                    duck: 1.0,
+                    duck_depth: depth,
+                    ..Motion::default()
+                },
+                Grip::Rifle,
+            );
+            let eyes = super::super::EYES_AT;
+            assert!((p.head().point(eyes).y - eyes.y + depth).abs() < 0.001);
+            for side in 0..2 {
+                let foot = s.0[FOOT + side];
+                let ankle = p.joints[FOOT + side].point(foot);
+                assert!((ankle.y - foot.y - 0.096 * side as f32).abs() < 0.001);
+                let knee = p.joints[LOWER_LEG + side].point(s.0[LOWER_LEG + side]);
+                assert!(knee.y >= foot.y - 0.001);
+            }
+        }
     }
 }

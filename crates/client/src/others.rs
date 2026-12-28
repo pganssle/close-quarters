@@ -86,8 +86,12 @@ impl Other {
             delta.length() / dt.max(0.001)
         };
         let direction = delta.normalize_or_zero() * (speed / 1.5).min(1.0);
+        m.run += (((speed - 3.6) / 2.0).clamp(0.0, 1.0) - m.run) * blend;
         m.travel = m.travel.lerp(direction, blend);
-        m.cycle = (m.cycle + speed * dt / 1.62).fract();
+        m.duck = view.duck;
+        m.duck_depth = sim::DUCK_DEPTH / self.scale;
+        m.healing += (f32::from(view.healing) - m.healing) * (1.0 - (-dt * 8.0).exp());
+        m.cycle = (m.cycle + speed * dt / m.stride()).fract();
         m.turn = turn.clamp(-1.0, 1.0);
         m.breath = (time * 2.7 + self.id as f32).sin();
         let airborne = view.height > 0.02 && (view.height - sim::map::CRATE_HEIGHT).abs() > 0.01;
@@ -124,20 +128,13 @@ fn transform(j: Joint) -> Transform {
     Transform::from_translation(j.translation).with_rotation(j.rotation)
 }
 
-fn weapon(props: &Kit, knife: &Prop, w: Weapon) -> (Grip, Prop) {
-    let (grip, p) = match w {
+fn weapon<'a>(props: &'a Kit, knife: &'a Prop, w: Weapon) -> (Grip, &'a Prop) {
+    match w {
         Weapon::Knife => (Grip::Knife, knife),
         Weapon::Pistol => (Grip::Pistol, &props.pistol),
         Weapon::Shotgun => (Grip::Shotgun, &props.shotgun),
         Weapon::Rifle => (Grip::Rifle, &props.rifle),
-    };
-    (
-        grip,
-        Prop {
-            mesh: p.mesh.clone(),
-            material: p.material.clone(),
-        },
-    )
+    }
 }
 
 fn knife(meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMaterial>) -> Prop {
@@ -165,7 +162,7 @@ fn knife(meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMaterial>) ->
     }
 }
 
-#[expect(clippy::too_many_arguments, clippy::type_complexity)]
+#[expect(clippy::too_many_arguments)]
 pub fn update(
     game: Res<Game>,
     time: Res<Time>,
@@ -200,8 +197,8 @@ pub fn update(
         *nodes.get_mut(other.gun).unwrap() = transform(pose.weapon);
         let (mut mesh, mut material) = guns.get_mut(other.gun).unwrap();
         if prop.mesh != mesh.0 {
-            mesh.0 = prop.mesh;
-            material.0 = prop.material;
+            mesh.0 = prop.mesh.clone();
+            material.0 = prop.material.clone();
         }
     }
     // Build at most one new person per frame.
@@ -222,6 +219,7 @@ pub fn update(
     };
     let mut rest = Vec::new();
     kit.express(&person, &malice, &mut rest);
+    kit.close_hands(&mut rest);
     let skeleton = kit.skeleton(&rest);
     let (grip, prop) = weapon(&props, blade, view.weapon);
     let pose = skeleton.pose(Motion::default(), grip);
@@ -319,8 +317,8 @@ pub fn update(
     }
     let gun = commands
         .spawn((
-            Mesh3d(prop.mesh),
-            MeshMaterial3d(prop.material),
+            Mesh3d(prop.mesh.clone()),
+            MeshMaterial3d(prop.material.clone()),
             transform(pose.weapon),
             ChildOf(body),
         ))

@@ -470,6 +470,7 @@ pub fn update(
             &Mesh3d,
             &mut MeshMaterial3d<StandardMaterial>,
             &mut Transform,
+            &mut Visibility,
         )>,
         Query<(&Drop, &mut Transform)>,
         Placed<FarLight>,
@@ -490,7 +491,7 @@ pub fn update(
     if person.as_ref().is_none_or(|p| p.look != look) {
         *person = Some(Person::new(&people.kit, look));
         let fabric = people.fabric(&look, &mut images, &mut materials);
-        for (part, _, mut shown, _) in &mut placed.p1() {
+        for (part, _, mut shown, _, _) in &mut placed.p1() {
             if let Some(material) = material(*part, &fabric) {
                 shown.0 = material.clone();
             }
@@ -508,9 +509,16 @@ pub fn update(
 
     let kit = &people.kit;
     kit.express(&person.rest, &pose, &mut mesh);
-    for (part, handle, shown, mut transform) in &mut placed.p1() {
-        // Replacing an existing asset can only fail for stale handles.
-        let _ = meshes.insert(&handle.0, to_mesh(person.shape(*part, kit, &mesh, &pose)));
+    for (part, handle, shown, mut transform, mut visibility) in &mut placed.p1() {
+        // Optional hair and beard pieces can disappear between looks. Hide
+        // their old mesh instead of sending an empty mesh to the renderer.
+        let shape = person.shape(*part, kit, &mesh, &pose);
+        if shape.positions.is_empty() {
+            visibility.set_if_neq(Visibility::Hidden);
+            continue;
+        }
+        visibility.set_if_neq(Visibility::Inherited);
+        let _ = meshes.insert(&handle.0, to_mesh(shape));
         match *part {
             Part::Eye { left } => {
                 *transform =

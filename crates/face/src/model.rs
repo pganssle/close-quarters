@@ -194,7 +194,17 @@ impl Kit {
         let features = (0..FEATURES).map(|_| morph(&mut r)).collect();
         let bones = r.array(u8::from_le_bytes).as_chunks::<4>().0.to_vec();
         let shares = r.array(|b| u8::from_le_bytes(b) as f32 / 255.0);
-        let bone_weights = shares.as_chunks::<4>().0.to_vec();
+        // Rounding each influence to a byte can leave the sum off by 1/255.
+        // The GPU blends world translations, so even a small error tears seams.
+        let bone_weights = shares
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|w| {
+                let sum = w.iter().sum::<f32>();
+                w.map(|v| v / sum)
+            })
+            .collect();
         let skin = corners(&mut r);
         let hidden = (0..OUTFITS).map(|_| r.numbers()).collect();
         let pieces = (0..HAIRSTYLES + BROWS + OUTFITS + 4)
@@ -331,6 +341,14 @@ impl Kit {
         let turn = Quat::from_euler(glam::EulerRot::YXZ, pose.head.x, -pose.head.y, -pose.head.z);
         let joint = |bone: usize| person[self.vertices + bone];
         let mut rig = std::array::from_fn(|bone| (Quat::IDENTITY, joint(bone), joint(bone)));
+        // Transfer the stride and recoil to the shoulders without making
+        // the torso turn every time the patient looks to one side.
+        let pivot = joint(bone::CHEST);
+        let roll = Quat::from_rotation_z((-pose.shake.x * 6.0).clamp(-0.08, 0.08));
+        for (rotation, from, to) in &mut rig[bone::CHEST..bone::UPPER_LEG] {
+            *rotation = roll;
+            *to = pivot + roll * (*from - pivot) + pose.shake * 0.4;
+        }
         let half = Quat::IDENTITY.slerp(turn, 0.45);
         rig[bone::NECK] = (
             half,
