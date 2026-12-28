@@ -24,7 +24,8 @@ impl Player {
         if !self.me().alive() || self.now.own.respawn.is_some() {
             return self.act(Input::default());
         }
-        if let Some(at) = self.enemy()
+        if self.control().is_none()
+            && let Some(at) = self.enemy()
             && self.shoot(at)
         {
             return;
@@ -99,7 +100,10 @@ fn missions_only_refer_to_what_exists() {
                 mission.part(who);
             }
             When::Any(options) => options.iter().for_each(|when| check(mission, when)),
-            When::Quiet | When::In(_) => {}
+            When::There(who, _) => {
+                mission.part(who);
+            }
+            When::Quiet | When::In(_) | When::Truck(_) | When::Pressed => {}
         }
     }
     for (number, mission) in MISSIONS.iter().enumerate() {
@@ -116,16 +120,22 @@ fn missions_only_refer_to_what_exists() {
                     Do::Enter(who, order) | Do::Order(who, order) => {
                         mission.part(who);
                         match order {
-                            Order::Go(route, _) => {
+                            Order::Go(route, _) | Order::Storm(route) => {
                                 assert!(route.iter().all(|at| open_ground(&map, *at)));
                             }
-                            Order::Follow(leader, _) => drop(mission.part(leader)),
+                            Order::Follow(leader, _) => {
+                                mission.part(leader);
+                            }
                             Order::Guard(at) => assert!(open_ground(&map, *at)),
                             Order::Wait | Order::Hunt | Order::Warn => {}
                         }
                     }
-                    Do::ShootOver(who) => drop(mission.part(who)),
-                    Do::Goal(_, Goal::Someone(who)) => drop(mission.part(who)),
+                    Do::ShootOver(who) | Do::Side(who, _) | Do::SoundOf(who, _) => {
+                        mission.part(who);
+                    }
+                    Do::Goal(_, Goal::Someone(who)) => {
+                        mission.part(who);
+                    }
                     Do::Goal(_, Goal::At(at)) => assert!(open_ground(&map, *at), "{at:?}"),
                     Do::Open(gates) | Do::Shut(gates) => assert!(gates.iter().all(gate)),
                     _ => {}
@@ -307,6 +317,146 @@ fn a_bell_rings_before_the_presses_drown_out_steps() {
         player.act(Input::default());
     }
     assert!(player.now.scene.as_ref().unwrap().loud && sounds(&player, "press") > 0);
+}
+
+impl Player {
+    /// Pulls the trigger once, and lets go.
+    fn press(&mut self) {
+        let yaw = self.me().yaw;
+        for fire in [false, true, false] {
+            self.act(Input {
+                yaw,
+                fire,
+                ..Input::default()
+            });
+        }
+    }
+
+    fn control(&self) -> Option<&str> {
+        self.now.scene.as_ref().unwrap().control.as_deref()
+    }
+
+    /// The column that someone, or the truck, is in.
+    fn column(&self, who: &str) -> f32 {
+        let truck = self.now.scene.as_ref().unwrap().truck;
+        let at = if who == "truck" {
+            truck
+        } else {
+            self.position(who)
+        };
+        at.map_or(-1.0, |at| at.x / crate::map::TILE)
+    }
+}
+
+#[test]
+fn right_of_way_can_be_completed() {
+    let mut player = play(4);
+    player.follow_until(240, |p| p.column("truck") > 16.0);
+    assert_eq!(player.control(), Some("Drop the barrier"));
+    let shots = player.now.own.slots;
+    player.press();
+    assert_eq!(player.now.own.slots, shots);
+    player.follow_until(240, Player::finished);
+    assert!(player.column("Saye") < 13.0);
+    // The gun is down.
+    let saye = player.now.players.iter().find(|p| p.name == "Saye");
+    assert_eq!(saye.unwrap().weapon, Weapon::Knife);
+}
+
+#[test]
+fn the_weigh_station_is_a_second_chance_to_stop_saye() {
+    let mut player = play(4);
+    player.follow_until(240, |p| p.objective() == "Reach the weigh station");
+    player.follow_until(20, |p| p.control().is_some());
+    player.press();
+    player.follow_until(240, Player::finished);
+    assert!((14.0..20.0).contains(&player.column("Saye")));
+}
+
+#[test]
+fn failing_to_stop_saye_leads_back_to_the_gatehouse() {
+    let mut player = play(4);
+    player.follow_until(240, |p| p.column("truck") > 4.0);
+    // Too early, and then too late.
+    player.press();
+    let failure = |p: &Player| p.now.scene.as_ref().unwrap().failure.clone();
+    assert_eq!(failure(&player), "The truck is blocking the way");
+    player.follow_until(20, |p| p.now.own.respawn.is_none());
+    assert_eq!(player.column("truck"), -1.0);
+    player.follow_until(240, |p| p.now.own.respawn.is_some());
+    assert_eq!(failure(&player), "Saye is on the bridge");
+    player.follow_until(20, |p| p.now.own.respawn.is_none());
+    player.follow_until(240, |p| p.column("truck") > 16.0);
+    player.press();
+    player.follow_until(240, Player::finished);
+}
+
+#[test]
+fn discharge_can_be_completed_once_the_player_lets_go() {
+    let mut player = play(5);
+    player.follow_until(400, |p| p.now.scene.as_ref().unwrap().lowered);
+    // Whatever was pressed before the offer doesn't count.
+    player.press();
+    player.follow_until(60, |p| p.control() == Some("Return control"));
+    for _ in 0..60 * SECOND {
+        player.act(Input::default());
+    }
+    assert!(!player.finished());
+    player.press();
+    let released = player.me().pos;
+    // The player's own input is no longer of any use.
+    for _ in 0..20 * SECOND {
+        player.act(Input {
+            walk: Vec2::NEG_Y,
+            ..Input::default()
+        });
+    }
+    let step = player.me().pos - released;
+    assert!((0.8..2.5).contains(&step.length()), "{step}");
+    assert!(player.finished());
+    assert_eq!(player.heard("Doc? You've still got my radio."), 1);
+}
+
+#[test]
+fn a_bank_of_switches_takes_soldiers_out_of_the_fight() {
+    let mut player = play(5);
+    player.follow_until(200, |p| p.objective() == "Hold the gallery");
+    let hostile = |p: &Player| {
+        let scene = p.now.scene.as_ref().unwrap();
+        let two = p.now.players.iter().filter(|p| p.name.starts_with("Two"));
+        two.filter(|p| p.alive() && !scene.friends.contains(&p.id))
+            .count()
+    };
+    let mut most = 0;
+    while player.heard("Ward two is home.") == 0 {
+        most = most.max(hostile(&player));
+        player.act(Input::default());
+    }
+    assert_eq!((most, hostile(&player)), (2, 0));
+}
+
+#[test]
+fn dying_on_the_gallery_brings_the_reserve_back() {
+    let mut player = play(5);
+    player.follow_until(400, |p| p.position("Reserve 1").is_some());
+    // Out in the open, instead of at the stairs.
+    let railing = tile_center(IVec2::new(9, 3));
+    let mut ticks = 0;
+    while player.now.own.respawn.is_none() {
+        if player.me().pos.distance(railing) > 0.3 {
+            player.walk_to(railing);
+        } else {
+            player.act(Input::default());
+        }
+        ticks += 1;
+        assert!(ticks < 180 * SECOND, "nobody attacks");
+    }
+    while player.now.own.respawn.is_some() {
+        player.follow();
+    }
+    assert_eq!(player.objective(), "Draw them up the stairs");
+    assert_eq!(player.position("Reserve 1"), None);
+    player.follow_until(300, |p| p.control() == Some("Return control"));
 }
 
 #[test]

@@ -2,7 +2,7 @@
 
 use crate::{
     PLAYER_RADIUS, Stand,
-    campaign::{self, Mission},
+    campaign::{self, Gate, Mission},
     weapon::Weapon,
 };
 use glam::{IVec2, Vec2};
@@ -224,16 +224,17 @@ const TUTORIAL: Source = Source {
 };
 
 /// Maps that only missions of the campaign use.
-const PLACES: [Source; 1] = [Source {
-    name: "Laundry",
-    theme: Theme {
-        surface: Surface::Brick,
-        sky: [0.10, 0.11, 0.12],
-        ambient: 0.9,
-        indoor: true,
-    },
-    // Three aisles between sorting racks, and the dispatch cage in the east.
-    rows: "
+const PLACES: [Source; 3] = [
+    Source {
+        name: "Laundry",
+        theme: Theme {
+            surface: Surface::Brick,
+            sky: [0.10, 0.11, 0.12],
+            ambient: 0.9,
+            indoor: true,
+        },
+        // Three aisles between sorting racks, and the dispatch cage in the east.
+        rows: "
 ######################
 #...................+#
 #......c=....c=......#
@@ -247,7 +248,61 @@ const PLACES: [Source; 1] = [Source {
 #......c=....c=......#
 #a..................+#
 ######################",
-}];
+    },
+    Source {
+        name: "River gates",
+        theme: Theme {
+            surface: Surface::Concrete,
+            sky: [0.62, 0.66, 0.68],
+            ambient: 1.1,
+            indoor: false,
+        },
+        // Two tracks from west to east, and the gatehouse over them in the north.
+        // The maintenance walk is the narrow way along the south.
+        rows: "
+############################
+#....#...........#.........#
+#....#.+...................#
+#....#...........#........a#
+#....####ccc#ccc##.........#
+#............#......#......#
+#....##..##..#......#......#
+#==========================#
+#==========================#
+#....##..##..#......#......#
+#...c........#..c...#......#
+#######.##########.#########
+#..........................#
+############################",
+    },
+    Source {
+        name: "Exchange",
+        theme: Theme {
+            surface: Surface::Brick,
+            sky: [0.12, 0.12, 0.13],
+            ambient: 1.1,
+            indoor: true,
+        },
+        // The gallery and the switchboard in the north, the ward in the middle,
+        // the ambulance entrance in the south, and the stairwell in the west.
+        rows: "
+######################
+#...=..............###
+#...#..............###
+#...#..............###
+#...#ccccc==ccccccc###
+#...#..............###
+#...#..c........c..###
+#...#....+.........###
+#...=..............###
+#...#..c........c..###
+#...#..............###
+#########==###########
+#####.............####
+#####........a....####
+######################",
+    },
+];
 
 impl Map {
     /// Number of the tutorial, which is not part of the rotation.
@@ -257,6 +312,8 @@ impl Map {
     pub const CAMPAIGN: usize = 1 << 16;
     /// Places that only missions go to.
     pub const LAUNDRY: usize = 1 << 15;
+    pub const RIVER_GATES: usize = Self::LAUNDRY + 1;
+    pub const EXCHANGE: usize = Self::LAUNDRY + 2;
 
     /// Loads a built-in map. Out-of-range numbers wrap, so that a rotation can
     /// simply keep counting.
@@ -277,12 +334,12 @@ impl Map {
     /// The place of a mission, the way it is when the mission starts.
     fn stage(mission: &'static Mission) -> Self {
         let mut map = Self::load(mission.map);
+        map.mission = Some(mission);
         map.spawns = vec![tile_center(mission.start.into())];
         for (at, _, open) in mission.gates {
             map.gates.push(IVec2::from(*at));
             map.set_gate(map.gates.len() - 1, *open);
         }
-        map.mission = Some(mission);
         map
     }
 
@@ -352,6 +409,12 @@ impl Map {
         let at = self.gates[index];
         self.tiles[(at.y * self.size.x + at.x) as usize] = if open {
             Tile::Floor(Floor::Metal)
+        } else if self.mission.is_some_and(|mission| {
+            let barrier =
+                |(tile, gate, _): &(_, _, _)| IVec2::from(*tile) == at && *gate == Gate::Barrier;
+            mission.gates.iter().any(barrier)
+        }) {
+            Tile::Crate
         } else {
             Tile::Wall
         };

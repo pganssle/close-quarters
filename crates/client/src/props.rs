@@ -112,15 +112,32 @@ pub fn furnish(
         let middle = tile_center(at);
         let place =
             Transform::from_xyz(middle.x, 0.0, middle.y).with_rotation(along_the_wall(map, at));
+        if *gate == Gate::Barrier {
+            let post = (vec3(0.22, 1.15, 0.22), vec3(-TILE / 2.0 + 0.12, 0.57, 0.0));
+            build(commands, vec![post], &steel, place);
+            if open {
+                let raised = (vec3(0.09, 2.4, 0.09), vec3(-TILE / 2.0 + 0.12, 2.2, 0.0));
+                build(commands, vec![raised], &yellow, place);
+                continue;
+            }
+        }
         // What rolls up ends in a box under the ceiling.
         let housing = (vec3(TILE, 0.3, 0.36), vec3(0.0, WALL_HEIGHT - 0.15, 0.0));
-        build(commands, vec![housing], &yellow, place);
+        if *gate != Gate::Barrier {
+            build(commands, vec![housing], &yellow, place);
+        }
         if !open {
             let shut = match gate {
                 Gate::Grille => bars(),
                 Gate::Door => planks(),
+                Gate::Barrier => boom(),
             };
-            build(commands, shut, &steel, place);
+            let material = if *gate == Gate::Barrier {
+                &yellow
+            } else {
+                &steel
+            };
+            build(commands, shut, material, place);
         }
     }
 
@@ -158,6 +175,28 @@ pub fn furnish(
                 build(commands, vec![board], &olive, place);
                 build(commands, hooks.collect(), &steel, place);
                 build(commands, vec![tag], &yellow, place);
+            }
+            Prop::Switchboard => {
+                let mut frame = Vec::new();
+                let mut lamps = Vec::new();
+                let mut jacks = Vec::new();
+                for bank in -2..=2 {
+                    let x = bank as f32 * 0.82;
+                    frame.push((vec3(0.78, 1.9, 0.3), vec3(x, 0.95, 0.15)));
+                    frame.push((vec3(0.78, 0.05, 0.6), vec3(x, 0.8, 0.45)));
+                    for i in 0..40 {
+                        let at = vec3(
+                            x - 0.31 + (i % 8) as f32 * 0.088,
+                            1.05 + (i / 8) as f32 * 0.15,
+                            0.31,
+                        );
+                        let lit = (i * 7 + bank * 3) % 11 == 0;
+                        if lit { &mut lamps } else { &mut jacks }.push((Vec3::splat(0.03), at));
+                    }
+                }
+                build(commands, frame, &olive, place);
+                build(commands, lamps, &lamp, place);
+                build(commands, jacks, &steel, place);
             }
             Prop::Register => {
                 let top = (vec3(1.5, 0.06, 0.6), vec3(0.0, 0.86, 0.34));
@@ -213,6 +252,48 @@ pub fn furnish(
             Transform::from_scale(Vec3::ZERO),
         ));
     }
+    if let (Some(from), Some(to)) = (mission.truck.first(), mission.truck.last()) {
+        let (from, to) = (tile_center((*from).into()), tile_center((*to).into()));
+        // A pair of rails in either lane.
+        let middle = (from + to) / 2.0;
+        let place = Transform::from_xyz(middle.x, 0.0, middle.y);
+        let rails = [-0.55, 0.55, TILE - 0.55, TILE + 0.55];
+        let rails = rails.map(|z| {
+            let size = vec3(from.distance(to) + TILE, 0.04, 0.07);
+            (size, vec3(0.0, 0.02, z))
+        });
+        build(commands, rails.to_vec(), &steel, place);
+        let body = commands
+            .spawn((Scenery, Truck, Transform::default(), Visibility::Hidden))
+            .id();
+        let mut load = |boxes: Boxes, material: &Handle<StandardMaterial>| {
+            for (size, at) in boxes {
+                let part = commands.spawn((
+                    Mesh3d(cube.clone()),
+                    MeshMaterial3d(material.clone()),
+                    Transform::from_translation(at).with_scale(size),
+                ));
+                let part = part.id();
+                commands.entity(body).add_child(part);
+            }
+        };
+        // Drives along the x axis.
+        load(
+            vec![
+                (vec3(1.5, 1.5, 1.8), vec3(1.75, 1.35, 0.0)),
+                (vec3(0.7, 0.8, 1.7), vec3(2.6, 0.95, 0.0)),
+                (vec3(3.3, 0.25, 1.9), vec3(-0.7, 0.9, 0.0)),
+                (vec3(3.2, 1.3, 1.85), vec3(-0.7, 1.7, 0.0)),
+            ],
+            &olive,
+        );
+        let wheels = [-1.8, -0.9, 2.2]
+            .into_iter()
+            .flat_map(|x| [-0.8, 0.8].map(|z| (vec3(0.75, 0.75, 0.28), vec3(x, 0.38, z))));
+        load(wheels.collect(), &black);
+        let lights = [-0.6, 0.6].map(|z| (vec3(0.05, 0.16, 0.2), vec3(2.96, 0.95, z)));
+        load(lights.to_vec(), &lamp);
+    }
     for carriers in mission.stretchers {
         let stretcher = litter.build(commands);
         let carried = Carried {
@@ -220,6 +301,68 @@ pub fn furnish(
         };
         commands.entity(stretcher).insert(carried);
     }
+}
+
+/// The boom of a barrier. Its post is on the left.
+fn boom() -> Boxes {
+    vec![
+        (vec3(TILE, 0.12, 0.08), vec3(0.0, 1.0, 0.0)),
+        (vec3(TILE, 0.05, 0.05), vec3(0.0, 0.55, 0.0)),
+    ]
+}
+
+#[derive(Component)]
+pub struct Truck;
+
+pub fn drive(
+    game: Res<Game>,
+    time: Res<Time>,
+    truck: Option<Single<(&mut Transform, &mut Visibility), With<Truck>>>,
+) {
+    let Some(truck) = truck else {
+        return;
+    };
+    let (mut transform, mut visibility) = truck.into_inner();
+    let Some(at) = game.scene().and_then(|scene| scene.truck) else {
+        *visibility = Visibility::Hidden;
+        return;
+    };
+    let target = vec3(at.x, 0.0, at.y);
+    let blend = if *visibility == Visibility::Hidden || transform.translation.distance(target) > 3.0
+    {
+        1.0
+    } else {
+        1.0 - (-time.delta_secs() / 0.06).exp()
+    };
+    *visibility = Visibility::Inherited;
+    transform.translation = transform.translation.lerp(target, blend);
+}
+
+/// Where the camera ends up when Vale folds it away, relative to the head.
+const FOLDED: Vec3 = vec3(0.05, -0.27, 0.27);
+/// Seconds after the release until Vale reaches for it, and how long it takes.
+const FOLD_AFTER: f32 = 2.4;
+const FOLD_TIME: f32 = 2.2;
+
+/// Once released, Vale folds the camera down to their chest.
+#[expect(clippy::type_complexity)]
+pub fn fold_camera(
+    game: Res<Game>,
+    time: Res<Time>,
+    camera: Single<&mut Transform, (With<Camera3d>, With<DistanceFog>, With<Children>)>,
+    mut since: Local<f32>,
+) {
+    if !game.released() {
+        *since = 0.0;
+        return;
+    }
+    *since += time.delta_secs();
+    let t = ((*since - FOLD_AFTER) / FOLD_TIME).clamp(0.0, 1.0);
+    let t = t * t * (3.0 - 2.0 * t);
+    let mut transform = camera.into_inner();
+    let folded = Transform::from_translation(FOLDED).looking_at(vec3(0.0, 0.0, 0.03), Vec3::Y);
+    transform.translation = transform.translation.lerp(folded.translation, t);
+    transform.rotation = transform.rotation.slerp(folded.rotation, t);
 }
 
 /// How high sheets hang, and how far down they reach.

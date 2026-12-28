@@ -5,7 +5,7 @@ use super::{Player, RESPAWN_DELAY, World};
 use crate::{
     Event, Input, MAX_HEALTH, Map, PlayerId, Stand, Weapon, bearing,
     bot::{Brain, Senses},
-    campaign::{Area, At, Do, Goal, Mission, Order, Side, When, reading_time},
+    campaign::{Area, At, Do, Goal, Mission, Order, Part, Side, When, reading_time},
     forward,
     map::{Actor, tile_center, tile_of},
     protocol::Scene,
@@ -29,6 +29,11 @@ const BELL: f32 = 2.0;
 const PRESSING: f32 = 11.0;
 const PRESS_REST: f32 = 13.0;
 const PRESS_STROKE: f32 = 1.1;
+/// Metres per second, and metres between the sounds of its engine.
+const TRUCK_SPEED: f32 = 2.2;
+const TRUCK_NOISE: f32 = 2.4;
+/// How long Vale walks after having been released, in seconds.
+const OWN_STEPS: f32 = 1.8;
 /// Metres someone walks between the sounds they make while they do.
 const NOISE_INTERVAL: f32 = 2.6;
 
@@ -65,6 +70,14 @@ struct Script {
     radio: bool,
     /// A sound, where it is, seconds from one to the next and until the next.
     ringing: Option<(&'static str, At, f32, f32)>,
+    /// How far the truck has come, in metres, once it drives.
+    driven: Option<f32>,
+    control: Option<(&'static str, Area)>,
+    /// Whether the player has just used that.
+    pressed: bool,
+    lowered: bool,
+    /// Seconds since Vale was released, and where they are going.
+    released: Option<(f32, Vec2)>,
     lines: VecDeque<Line>,
     /// Seconds left of the current line.
     speaking: f32,
@@ -83,6 +96,7 @@ struct Line {
 struct Role {
     /// Once they have entered.
     id: Option<PlayerId>,
+    side: Side,
     order: Order,
     /// Index into the route they are walking.
     leg: usize,
@@ -95,8 +109,9 @@ struct Role {
 
 impl Stage {
     pub fn new(mission: &'static Mission) -> Self {
-        let role = Role {
+        let role = |part: &Part| Role {
             id: None,
+            side: part.side,
             order: Order::Wait,
             leg: 0,
             since_warning: 0.0,
@@ -108,11 +123,16 @@ impl Stage {
             script: Script {
                 clock: 0.0,
                 beats: vec![None; mission.beats.len()],
-                cast: vec![role; mission.cast.len()],
+                cast: mission.cast.iter().map(role).collect(),
                 objective: "",
                 goal: Goal::Nowhere,
                 radio: true,
                 ringing: None,
+                driven: None,
+                control: None,
+                pressed: false,
+                lowered: false,
+                released: None,
                 lines: VecDeque::new(),
                 speaking: 0.0,
             },
@@ -129,9 +149,15 @@ impl Stage {
 
     fn side(&self, p: &Player) -> Option<Side> {
         match p.actor {
-            Some(Actor::Cast(i)) => Some(self.mission.cast[i].side),
+            Some(Actor::Cast(i)) => Some(self.script.cast[i].side),
             _ => None,
         }
+    }
+
+    /// What the trigger does where someone stands, if not shoot.
+    fn within_reach(&self, p: &Player) -> Option<&'static str> {
+        let (label, area) = self.script.control?;
+        inside(area, p.pos).then_some(label)
     }
 
     /// Seconds since the last bell.
@@ -173,6 +199,21 @@ fn inside(((left, top), (right, bottom)): Area, pos: Vec2) -> bool {
 
 fn center(at: At) -> Vec2 {
     tile_center(IVec2::from(at))
+}
+
+/// The point so many metres along a route, or its end.
+fn along(route: &[At], mut way: f32) -> Vec2 {
+    let mut stops = route.iter().map(|at| center(*at));
+    let mut from = stops.next().unwrap_or_default();
+    for to in stops {
+        let length = from.distance(to);
+        if way < length {
+            return from.lerp(to, way / length);
+        }
+        way -= length;
+        from = to;
+    }
+    from
 }
 
 /// Walks towards a place, around walls. Slows down for corners.
@@ -221,6 +262,17 @@ impl World {
         }
         self.stage = Some(stage);
         running
+    }
+
+    /// Whether someone can't shoot, because their hand is on something else.
+    pub(super) fn hands_full(&mut self, i: usize) -> bool {
+        let p = &self.players[i];
+        let Some(stage) = self.stage.as_mut().filter(|_| p.actor.is_none()) else {
+            return false;
+        };
+        let reaches = stage.within_reach(p).is_some();
+        stage.script.pressed |= reaches && p.clicked;
+        reaches || stage.script.lowered
     }
 
     pub(super) fn spawn_on_stage(&mut self, i: usize, mission: &Mission) {
@@ -295,6 +347,7 @@ impl World {
                 }
             }
         }
+        stage.script.pressed = false;
         // Only now, so that it covers all of what the beat brought about.
         if std::mem::take(&mut stage.reached) && stage.failed.is_none() {
             self.save(&mut stage);
@@ -333,6 +386,14 @@ impl World {
             When::Near(name, reach) => {
                 member(name).is_some_and(|p| p.pos.distance(patient.pos) < reach)
             }
+            When::There(name, area) => {
+                member(name).is_some_and(|p| p.alive() && inside(area, p.pos))
+            }
+            When::Truck(area) => stage
+                .script
+                .driven
+                .is_some_and(|way| inside(area, along(stage.mission.truck, way))),
+            When::Pressed => stage.script.pressed,
             When::Arrived(name) => {
                 let role = stage.script.cast[stage.mission.part(name)];
                 role.id.is_some()
@@ -389,6 +450,25 @@ impl World {
                 role.order = order;
                 role.leg = 0;
             }
+            Do::Side(name, side) => {
+                script.cast[stage.mission.part(name)].side = side;
+                if side != Side::Hostile
+                    && let Some(id) = script.cast[stage.mission.part(name)].id
+                    && let Some(p) = self.players.iter_mut().find(|p| p.id == id && p.alive())
+                {
+                    // The gun goes down.
+                    p.weapon = Weapon::Knife;
+                    p.brain = Some(Brain::default());
+                }
+            }
+            Do::Drive => script.driven = Some(0.0),
+            Do::Control(label, area) => script.control = Some((label, area)),
+            Do::NoControl => script.control = None,
+            Do::Lower => script.lowered = true,
+            Do::Release(at) => {
+                script.control = None;
+                script.released = Some((0.0, center(at)));
+            }
             Do::Open(gates) => self.set_gates(gates, true),
             Do::Shut(gates) => self.set_gates(gates, false),
             Do::ShootOver(name) => self.shoot_over(stage, name),
@@ -396,6 +476,13 @@ impl World {
                 name: name.to_owned(),
                 at: at.map(center),
             }),
+            Do::SoundOf(name, sound) => {
+                let at = self.member(stage, name).map(|p| p.pos);
+                self.events.push(Event::Sound {
+                    name: sound.to_owned(),
+                    at,
+                });
+            }
             Do::Repeat(name, at, seconds) => script.ringing = Some((name, at, seconds, 0.0)),
             Do::Hush => script.ringing = None,
             Do::Radio(on) => {
@@ -476,6 +563,18 @@ impl World {
                 });
             }
         }
+        if let Some(way) = &mut stage.script.driven {
+            let before = *way;
+            *way += TRUCK_SPEED * dt;
+            let at = along(stage.mission.truck, *way);
+            let moving = at != along(stage.mission.truck, before);
+            if moving && (*way / TRUCK_NOISE).floor() > (before / TRUCK_NOISE).floor() {
+                self.events.push(Event::Sound {
+                    name: "engine".to_owned(),
+                    at: Some(at),
+                });
+            }
+        }
         for (part, role) in std::iter::zip(stage.mission.cast, &mut stage.script.cast) {
             let p = self.players.iter().find(|p| Some(p.id) == role.id);
             let Some((noise, p)) = part.noise.zip(p.filter(|p| p.alive())) else {
@@ -493,6 +592,21 @@ impl World {
     }
 
     pub(super) fn think_on_stage(&mut self, stage: &mut Stage, dt: f32) {
+        if let Some((since, goal)) = &mut stage.script.released {
+            *since += dt;
+            // The first thing Vale does is to take a step.
+            let still = |p: &Player| Input {
+                yaw: p.yaw,
+                ..Input::default()
+            };
+            for p in self.players.iter_mut().filter(|p| p.actor.is_none()) {
+                p.input = if *since < OWN_STEPS {
+                    head_for(&self.map, p, *goal, 0.35, dt)
+                } else {
+                    still(p)
+                };
+            }
+        }
         let patient = self.patient().filter(|p| p.alive());
         let patient = patient.map(|p| (p.id, p.pos, p.yaw));
         let mut targets: Vec<(PlayerId, Stand)> = Vec::new();
@@ -539,11 +653,18 @@ impl World {
                         None => look_at(&self.map, p, leader, dt),
                     }
                 }
-                Order::Hunt | Order::Guard(_) => {
+                Order::Hunt | Order::Guard(_) | Order::Storm(_) => {
                     let stand = p.stand();
                     let brain = p.brain.get_or_insert_default();
                     let post = match role.order {
                         Order::Guard(at) => Some(center(at)),
+                        Order::Storm(route) => {
+                            let there = |at: &At| p.pos.distance(center(*at)) < 0.6;
+                            if route.get(role.leg).is_some_and(there) {
+                                role.leg += 1;
+                            }
+                            route.get(role.leg).or(route.last()).map(|at| center(*at))
+                        }
                         _ => None,
                     };
                     if let Some(goal) = post.or(eyes_on) {
@@ -568,6 +689,16 @@ impl World {
                     let fighting = brain.has_target();
                     if post.is_some_and(|at| fighting || tile_of(at) == tile_of(p.pos)) {
                         input.walk = Vec2::ZERO;
+                        if let Order::Storm(route) = role.order
+                            && let Some(at) = route.get(role.leg)
+                        {
+                            // Keeps going, whichever way the gun points.
+                            let goal = center(*at);
+                            let next = self.map.next_step(p.pos, goal).unwrap_or(goal);
+                            let way = (next - p.pos).normalize_or_zero();
+                            let yaw = input.yaw;
+                            input.walk = Vec2::new(way.dot(right(yaw)), way.dot(forward(yaw)));
+                        }
                         if !fighting {
                             input.yaw = look_at(&self.map, p, eyes_on, dt).yaw;
                         }
@@ -597,6 +728,7 @@ impl World {
             };
             // They have what they came with, and stay on their feet.
             input.select = None;
+            input.fire &= p.weapon != Weapon::Knife;
             p.clicked = input.fire && !p.input.fire;
             p.reload_pressed = input.reload;
             p.input = input;
@@ -625,6 +757,12 @@ impl World {
             captives: on(Side::Captive),
             radio: script.radio,
             loud: stage.loud(),
+            control: self
+                .patient()
+                .and_then(|p| Some(stage.within_reach(p)?.to_owned())),
+            lowered: script.lowered,
+            released: script.released.is_some(),
+            truck: script.driven.map(|way| along(stage.mission.truck, way)),
             clock: script.clock,
             failure: stage.failed.map_or("", |(reason, _)| reason).to_owned(),
         })

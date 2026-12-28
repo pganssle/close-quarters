@@ -88,6 +88,14 @@ pub struct Scene {
     pub radio: bool,
     /// Whether machines drown out steps.
     pub loud: bool,
+    /// What the trigger does instead of shooting, if anything.
+    pub control: Option<String>,
+    /// Whether Vale has put the weapon away.
+    pub lowered: bool,
+    /// Whether Vale moves without the player.
+    pub released: bool,
+    /// Where the truck is, if there is one.
+    pub truck: Option<Vec2>,
     /// Seconds that the mission has been going on.
     pub clock: f32,
     /// Why the last checkpoint is about to be restored, if there is more to

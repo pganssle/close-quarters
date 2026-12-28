@@ -155,6 +155,7 @@ impl Game {
                 distance: p.pos.distance(self.pos),
                 // Nobody would give the sign to shoot a friend.
                 on_target: !self.is_captive(p.id)
+                    && self.control().is_none()
                     && sim::world::on_target(
                         &self.map,
                         &self.stand(),
@@ -172,6 +173,16 @@ impl Game {
     /// How the mission stands, in the campaign.
     pub fn scene(&self) -> Option<&Scene> {
         self.snapshot.as_ref()?.scene.as_ref()
+    }
+
+    /// What the trigger does instead of shooting.
+    fn control(&self) -> Option<&str> {
+        self.scene()?.control.as_deref()
+    }
+
+    /// Whether Vale no longer needs the player.
+    pub fn released(&self) -> bool {
+        self.scene().is_some_and(|scene| scene.released)
     }
 
     fn is_friend(&self, id: PlayerId) -> bool {
@@ -299,7 +310,8 @@ impl Game {
 
     fn sound_at(&self, name: &str, at: Vec2, volume: f32) {
         let offset = at - self.pos;
-        if offset.length() < EARSHOT {
+        // At the end there is nothing left to listen for.
+        if offset.length() < EARSHOT && !self.released() {
             let left = -offset.dot(sim::right(self.yaw));
             shell::sound(name, left, offset.dot(sim::forward(self.yaw)), volume);
         }
@@ -333,7 +345,9 @@ impl Game {
     /// The city is under fire. `way` is an angle around the avatar.
     pub fn distant_blast(&mut self, way: f32, strength: f32) {
         self.shake = self.shake.max(strength * 0.6);
-        shell::sound("distant", way.sin() * 9.0, way.cos() * 9.0, strength);
+        if !self.released() {
+            shell::sound("distant", way.sin() * 9.0, way.cos() * 9.0, strength);
+        }
     }
 
     fn handle(&mut self, event: &Event) {
@@ -738,7 +752,12 @@ pub fn send(mut game: ResMut<Game>, time: Res<Time>) {
         game.mood.react(Stimulus::Spawned);
     }
     let alive = game.own_view().is_some_and(|p| p.alive());
-    if alive {
+    if game.released() {
+        // From here on, Vale decides.
+        let yaw = game.own_view().map_or(game.yaw, |p| p.yaw);
+        let turn = sim::wrap_angle(yaw - game.yaw);
+        game.yaw = sim::wrap_angle(game.yaw + turn * (1.0 - (-time.delta_secs() / 0.25).exp()));
+    } else if alive {
         game.yaw = sim::wrap_angle(game.yaw + controls.turn());
     }
     let selected = usize::try_from(controls.select()).ok();
@@ -830,6 +849,11 @@ pub fn report(mut game: ResMut<Game>, time: Res<Time>, mut frames: Local<u32>) {
         ),
         ("objective", scene(|s| s.objective.as_str()).into()),
         ("failure", scene(|s| s.failure.as_str()).into()),
+        (
+            "control",
+            game.control().map_or(JsValue::NULL, JsValue::from),
+        ),
+        ("lowered", game.scene().is_some_and(|s| s.lowered).into()),
         ("radio", game.scene().is_none_or(|s| s.radio).into()),
         ("weapons", weapons.into()),
         ("players", players.into()),

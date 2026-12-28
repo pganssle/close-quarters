@@ -23,6 +23,16 @@ const PLACES = {
     line: "The hospital sent its linen here in the siege, and its paperwork with it.",
     clock: [8, 30],
   },
+  "River gates": {
+    name: "River Gates",
+    line: "The bridge is the only one left. Saye is on his way to it.",
+    clock: [10, 55],
+  },
+  Exchange: {
+    name: "Saint Orra's Exchange",
+    line: "The city takes over the gates at noon. Venn needs her switchboard.",
+    clock: [11, 48],
+  },
 };
 
 const CAPTIONS = {
@@ -48,6 +58,11 @@ const CAPTIONS = {
   taps: "Two taps",
   ring: "Telephone rings",
   bell: "Warning bell",
+  engine: "Truck engine",
+  clatter: "Rifle hits the road",
+  switch: "Switches thrown",
+  tram: "Tram bell",
+  heart: "Heartbeat",
   press: "Presses running",
   static: "Static",
   lift: "Someone picks up",
@@ -56,6 +71,8 @@ const CAPTIONS = {
 };
 /** Sounds that come over the radio. */
 const RADIO = ["taps", "static"];
+/** Sounds without a direction, unless they are given one. */
+const EVERYWHERE = ["tram", "heart"];
 /** The player's own sounds that are worth a caption; they made the others. */
 const OWN = ["reload", "click", "hurt", "inject"];
 const CAPTION_TIME = 2200;
@@ -73,6 +90,7 @@ export function caption(name, left, ahead) {
   if (!text) return null;
   if (name === "whizz") return text;
   if (RADIO.includes(name)) return `Radio · ${text}`;
+  if (EVERYWHERE.includes(name) && left === 0 && ahead === 0) return text;
   if (Math.hypot(left, ahead) >= 0.6) return `${side(left, ahead)} · ${text}`;
   return OWN.includes(name) ? `You · ${text}` : null;
 }

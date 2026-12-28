@@ -1,6 +1,6 @@
 //! The missions, in order. `docs/campaign.md` tells the story behind them.
 
-use super::{At, Beat, Do::*, Gate, Goal, Mission, Order, Part, Prop, Side, When::*};
+use super::{Area, At, Beat, Do::*, Gate, Goal, Mission, Order, Part, Prop, Side, When::*};
 use crate::{Map, Weapon};
 
 pub const MISSIONS: &[Mission] = &[
@@ -8,6 +8,8 @@ pub const MISSIONS: &[Mission] = &[
     VISITING_HOURS,
     THE_LONG_WAY_HOME,
     LOST_PROPERTY,
+    RIGHT_OF_WAY,
+    DISCHARGE,
 ];
 
 const VALE: &str = "Vale";
@@ -49,6 +51,7 @@ const MORNING_CHECK: Mission = Mission {
     props: &[(Prop::Switch, (16, 8))],
     rails: &[],
     presses: None,
+    truck: &[],
     stretchers: &[],
     mercy: 0.5,
     cast: &[
@@ -219,6 +222,7 @@ const VISITING_HOURS: Mission = Mission {
     ],
     rails: &[],
     presses: None,
+    truck: &[],
     stretchers: &[(PORTER, ORDERLY)],
     mercy: 0.5,
     cast: &[
@@ -356,6 +360,7 @@ const THE_LONG_WAY_HOME: Mission = Mission {
     props: &[(Prop::Telephone, PHONE)],
     rails: &[],
     presses: None,
+    truck: &[],
     stretchers: &[],
     mercy: 0.5,
     cast: &[
@@ -553,6 +558,7 @@ const LOST_PROPERTY: Mission = Mission {
     props: &[(Prop::Key, KEY), (Prop::Register, REGISTER)],
     rails: &[((8, 1), (8, 11)), ((14, 11), (14, 1))],
     presses: Some((11, 6)),
+    truck: &[],
     stretchers: &[],
     mercy: 0.5,
     cast: &[
@@ -696,6 +702,536 @@ const LOST_PROPERTY: Mission = Mission {
             name: "",
             when: &[After("saye", 1.0), Quiet],
             then: &[Win],
+        },
+    ],
+};
+
+// The river gates. A truck drives along the northern track to the bridge in
+// the east, and Saye is walked along the southern one behind it. A barrier can
+// stop him at the gatehouse, and another one at the weigh station.
+
+const GATE_CONTROL: At = (12, 1);
+const WEIGH_STATION: At = (21, 5);
+const FIRST_BARRIER: &[At] = &[(13, 7), (13, 8)];
+const SECOND_BARRIER: &[At] = &[(20, 7), (20, 8)];
+
+const RIGHT_OF_WAY: Mission = Mission {
+    title: "Right of way",
+    map: Map::RIVER_GATES,
+    start: (1, 12),
+    facing: (4, 12),
+    gates: &[
+        ((13, 7), Gate::Barrier, true),
+        ((13, 8), Gate::Barrier, true),
+        ((20, 7), Gate::Barrier, true),
+        ((20, 8), Gate::Barrier, true),
+    ],
+    props: &[(Prop::Switch, GATE_CONTROL), (Prop::Switch, WEIGH_STATION)],
+    rails: &[],
+    presses: None,
+    truck: &[(1, 7), (26, 7)],
+    stretchers: &[],
+    mercy: 0.5,
+    cast: &[
+        Part {
+            name: SAYE,
+            side: Side::Captive,
+            at: (1, 8),
+            look: 21,
+            health: 100.0,
+            weapon: Weapon::Rifle,
+            noise: None,
+        },
+        soldier("Booths", (9, 7), 81),
+        soldier("Walk", (24, 12), 82),
+        soldier("Yard", (24, 2), 83),
+        soldier("Gatehouse", (7, 2), 84),
+        soldier("Escort 1", (1, 7), 85),
+        soldier("Escort 2", (1, 8), 86),
+    ],
+    beats: &[
+        Beat {
+            name: "wake",
+            when: &[],
+            then: &[Enter("Booths", Order::Guard((10, 8)))],
+        },
+        Beat {
+            name: "start",
+            when: &[After("wake", 2.8)],
+            then: &[
+                Say(
+                    VALE,
+                    "The gatehouse works both barriers. Through the booths, or along the wall.",
+                ),
+                Goal("Reach the gatehouse", Goal::At((14, 2))),
+            ],
+        },
+        Beat {
+            name: "",
+            when: &[After("start", 4.0)],
+            then: &[Enter("Walk", Order::Hunt)],
+        },
+        Beat {
+            name: "",
+            when: &[Any(&[In(((14, 5), (19, 12))), After("start", 40.0)])],
+            then: &[Enter("Yard", Order::Hunt)],
+        },
+        Beat {
+            name: "",
+            when: &[In(((14, 1), (26, 10)))],
+            then: &[Enter("Gatehouse", Order::Guard((9, 2)))],
+        },
+        Beat {
+            name: "gatehouse",
+            when: &[In(((6, 1), (16, 3))), Down("Gatehouse")],
+            then: &[
+                Goal("Reach the controls", Goal::At(GATE_CONTROL)),
+                Control("Drop the barrier", (GATE_CONTROL, GATE_CONTROL)),
+                Order("Booths", Order::Hunt),
+                Checkpoint,
+            ],
+        },
+        // The truck is well past the barrier when Saye still has some way to go.
+        Beat {
+            name: "convoy",
+            when: &[
+                After("gatehouse", 1.0),
+                Any(&[In((GATE_CONTROL, GATE_CONTROL)), After("gatehouse", 20.0)]),
+            ],
+            then: &[
+                Drive,
+                Goal("Let the truck through. Stop Saye.", Goal::At(GATE_CONTROL)),
+            ],
+        },
+        Beat {
+            name: "saye",
+            when: &[After("convoy", 5.0)],
+            then: &[
+                Enter(SAYE, Order::Go(&[(26, 8)], 0.42)),
+                Sound("taps", None),
+            ],
+        },
+        Beat {
+            name: "",
+            when: &[After("saye", 2.0)],
+            then: &[
+                Say(VALE, "Two taps. He's behind the truck."),
+                Enter("Escort 1", Order::Follow(SAYE, 3.2)),
+            ],
+        },
+        Beat {
+            name: "",
+            when: &[After("saye", 3.5)],
+            then: &[Enter("Escort 2", Order::Follow("Escort 1", 1.8))],
+        },
+        Beat {
+            name: "",
+            when: &[After("saye", 8.0)],
+            then: &[SoundOf(SAYE, "taps")],
+        },
+        Beat {
+            name: "",
+            when: &[After("saye", 13.0)],
+            then: &[SoundOf(SAYE, "taps")],
+        },
+        Beat {
+            name: "",
+            when: &[After("convoy", 0.0), Pressed, Truck(((0, 7), (14, 8)))],
+            then: &[Shut(FIRST_BARRIER), Fail("The truck is blocking the way")],
+        },
+        Beat {
+            name: "stopped at the gatehouse",
+            when: &[
+                Pressed,
+                Truck(((15, 7), (26, 8))),
+                There(SAYE, ((1, 7), (12, 8))),
+            ],
+            then: &[Shut(FIRST_BARRIER)],
+        },
+        Beat {
+            name: "slipped through",
+            when: &[There(SAYE, ((14, 7), (26, 8)))],
+            then: &[
+                Control("Drop the barrier", (WEIGH_STATION, WEIGH_STATION)),
+                Goal("Reach the weigh station", Goal::At(WEIGH_STATION)),
+                Call(
+                    VALE,
+                    "He's through. There's another one at the weigh station.",
+                ),
+            ],
+        },
+        Beat {
+            name: "stopped at the weigh station",
+            when: &[
+                After("slipped through", 0.0),
+                Pressed,
+                There(SAYE, ((14, 7), (19, 8))),
+            ],
+            then: &[Shut(SECOND_BARRIER)],
+        },
+        Beat {
+            name: "stopped",
+            when: &[Any(&[
+                After("stopped at the gatehouse", 0.0),
+                After("stopped at the weigh station", 0.0),
+            ])],
+            then: &[
+                NoControl,
+                Order(SAYE, Order::Wait),
+                Order("Escort 1", Order::Hunt),
+                Order("Escort 2", Order::Hunt),
+                Goal("Cover Saye", Goal::Someone(SAYE)),
+                Checkpoint,
+            ],
+        },
+        // In case the barrier was faster than they were.
+        Beat {
+            name: "",
+            when: &[After("stopped", 0.0), After("saye", 4.0)],
+            then: &[
+                Order("Escort 1", Order::Hunt),
+                Order("Escort 2", Order::Hunt),
+            ],
+        },
+        Beat {
+            name: "register",
+            when: &[After("stopped", 2.0), Down("Escort 1"), Down("Escort 2")],
+            then: &[
+                Goal("", Goal::Nowhere),
+                Say(
+                    VENN,
+                    "Ward eleven. K. Saye. I'm putting him back where he belongs.",
+                ),
+            ],
+        },
+        Beat {
+            name: "free",
+            when: &[After("register", 1.0), Quiet],
+            then: &[Side(SAYE, Side::Friend), SoundOf(SAYE, "clatter")],
+        },
+        Beat {
+            name: "",
+            when: &[After("free", 1.2)],
+            then: &[Say(VALE, "You can open your eyes, Kit.")],
+        },
+        Beat {
+            name: "unloaded",
+            when: &[After("free", 2.0), Quiet],
+            then: &[SoundOf(SAYE, "reload")],
+        },
+        Beat {
+            name: "asked",
+            when: &[After("unloaded", 1.8)],
+            then: &[
+                Say(SAYE, "It's empty. Where do you need me?"),
+                Say(VALE, "The exchange. You're driving."),
+            ],
+        },
+        Beat {
+            name: "",
+            when: &[After("asked", 1.0), Quiet],
+            then: &[Win],
+        },
+        Beat {
+            name: "",
+            when: &[There(SAYE, ((25, 7), (26, 8)))],
+            then: &[Fail("Saye is on the bridge")],
+        },
+        Beat {
+            name: "",
+            when: &[Down(SAYE)],
+            then: &[Fail("Saye is dead")],
+        },
+    ],
+};
+
+// The exchange in the old surgical ward. A railing with the steps in its
+// middle divides the gallery in the north from the ward. The other way up is
+// the stairwell in the west, with a fire door at either end.
+
+const STEPS: &[At] = &[(10, 4), (11, 4)];
+const FIRE_DOORS: &[At] = &[(4, 1), (4, 8)];
+const STAIRWELL: Area = ((1, 1), (3, 10));
+const GALLERY: Area = ((5, 1), (18, 3));
+const EVERYWHERE: Area = ((0, 0), (99, 99));
+/// How Rusk's reserve gets to the gallery once the steps are shut.
+const UPSTAIRS: &[At] = &[(5, 8), (2, 8), (2, 3)];
+
+/// Out of the way, once they can go where they like.
+const OUTSIDE: Order = Order::Go(&[(10, 10), (15, 13)], 0.5);
+
+const DISCHARGE: Mission = Mission {
+    title: "Discharge",
+    map: Map::EXCHANGE,
+    start: (10, 13),
+    facing: (10, 11),
+    gates: &[
+        ((10, 4), Gate::Grille, true),
+        ((11, 4), Gate::Grille, true),
+        ((4, 1), Gate::Door, true),
+        ((4, 8), Gate::Door, true),
+    ],
+    props: &[(Prop::Switchboard, (11, 1))],
+    rails: &[],
+    presses: None,
+    truck: &[],
+    stretchers: &[],
+    mercy: 0.45,
+    cast: &[
+        Part {
+            health: 200.0,
+            ..crew(VENN, (7, 13), 118, None)
+        },
+        Part {
+            health: 200.0,
+            ..crew(SAYE, (13, 13), 21, None)
+        },
+        soldier("Ward 1", (6, 6), 91),
+        soldier("Ward 2", (17, 9), 92),
+        soldier("Two 1", (6, 12), 93),
+        soldier("Two 2", (16, 12), 94),
+        soldier("Five 1", (2, 10), 95),
+        soldier("Five 2", (16, 12), 96),
+        soldier("Eight 1", (6, 12), 97),
+        soldier("Eight 2", (2, 10), 98),
+        soldier("Reserve 1", (6, 12), 101),
+        soldier("Reserve 2", (6, 13), 102),
+        soldier("Reserve 3", (16, 12), 103),
+    ],
+    beats: &[
+        Beat {
+            name: "wake",
+            when: &[],
+            then: &[
+                Enter(VENN, Order::Wait),
+                Enter(SAYE, Order::Wait),
+                Enter("Ward 1", Order::Guard((7, 7))),
+                Enter("Ward 2", Order::Guard((15, 7))),
+            ],
+        },
+        Beat {
+            name: "start",
+            when: &[After("wake", 2.8)],
+            then: &[
+                Say(SAYE, "Ambulance entrance. Same as I came in."),
+                Goal("Clear the ward", Goal::At((10, 8))),
+            ],
+        },
+        Beat {
+            name: "",
+            when: &[After("start", 25.0)],
+            then: &[Order("Ward 1", Order::Hunt), Order("Ward 2", Order::Hunt)],
+        },
+        Beat {
+            name: "clear",
+            when: &[After("start", 0.0), Down("Ward 1"), Down("Ward 2")],
+            then: &[
+                Order(VENN, Order::Go(&[(10, 10), (10, 3), (11, 1)], 0.7)),
+                Order(SAYE, Order::Go(&[(10, 10), (11, 3), (16, 2)], 0.6)),
+                Goal("Get Venn to the switchboard", Goal::At((10, 2))),
+            ],
+        },
+        Beat {
+            name: "steps",
+            when: &[After("clear", 0.0), In(((8, 4), (13, 7)))],
+            then: &[
+                Say(VALE, "There's a step here somewhere."),
+                Say(VENN, "There are six. I live here."),
+            ],
+        },
+        Beat {
+            name: "board",
+            when: &[After("clear", 0.0), Arrived(VENN), In(GALLERY)],
+            then: &[
+                Say(VENN, "One ward at a time. Keep them off the gallery."),
+                Goal("Hold the gallery", Goal::Nowhere),
+                Checkpoint,
+            ],
+        },
+        // Each bank of switches takes whoever is left of a group out of it.
+        Beat {
+            name: "",
+            when: &[After("board", 3.0)],
+            then: &[Enter("Two 1", Order::Hunt), Enter("Two 2", Order::Hunt)],
+        },
+        Beat {
+            name: "bank two",
+            when: &[After("board", 18.0)],
+            then: &[
+                SoundOf(VENN, "switch"),
+                Side("Two 1", Side::Friend),
+                Side("Two 2", Side::Friend),
+                Order("Two 1", OUTSIDE),
+                Order("Two 2", OUTSIDE),
+                Say(VENN, "Ward two is home."),
+            ],
+        },
+        Beat {
+            name: "",
+            when: &[After("bank two", 3.0)],
+            then: &[Enter("Five 1", Order::Hunt), Enter("Five 2", Order::Hunt)],
+        },
+        Beat {
+            name: "bank five",
+            when: &[After("bank two", 20.0)],
+            then: &[
+                SoundOf(VENN, "switch"),
+                Side("Five 1", Side::Friend),
+                Side("Five 2", Side::Friend),
+                Order("Five 1", OUTSIDE),
+                Order("Five 2", OUTSIDE),
+                Say(VENN, "Ward five. That's your company, Corporal."),
+            ],
+        },
+        Beat {
+            name: "",
+            when: &[After("bank five", 3.0)],
+            then: &[Enter("Eight 1", Order::Hunt), Enter("Eight 2", Order::Hunt)],
+        },
+        Beat {
+            name: "bank eight",
+            when: &[After("bank five", 20.0)],
+            then: &[
+                SoundOf(VENN, "switch"),
+                Side("Eight 1", Side::Friend),
+                Side("Eight 2", Side::Friend),
+                Order("Eight 1", OUTSIDE),
+                Order("Eight 2", OUTSIDE),
+                Say(VENN, "Ward eight. That's everyone I can reach."),
+            ],
+        },
+        // The reserve moves under its own power, so no switch stops it.
+        Beat {
+            name: "reserve",
+            when: &[After("bank eight", 2.0), Quiet, In(GALLERY)],
+            then: &[
+                Shut(STEPS),
+                Order(SAYE, Order::Go(&[(7, 3)], 0.8)),
+                Say(
+                    VENN,
+                    "The last squad isn't on my board. They're Rusk's own.",
+                ),
+                Goal("Draw them up the stairs", Goal::At((6, 1))),
+                Checkpoint,
+            ],
+        },
+        Beat {
+            name: "",
+            when: &[After("reserve", 1.0), Quiet],
+            then: &[Call(
+                SAYE,
+                "Draw them up the stairs. I'll get the fire doors.",
+            )],
+        },
+        Beat {
+            name: "at the bottom",
+            when: &[After("reserve", 4.0)],
+            then: &[
+                Enter("Reserve 1", Order::Guard((7, 8))),
+                Enter("Reserve 2", Order::Guard((9, 9))),
+                Enter("Reserve 3", Order::Guard((12, 8))),
+            ],
+        },
+        Beat {
+            name: "bait",
+            when: &[After("at the bottom", 3.0), In(((5, 1), (7, 2)))],
+            then: &[
+                Order("Reserve 1", Order::Storm(UPSTAIRS)),
+                Order("Reserve 2", Order::Storm(UPSTAIRS)),
+                Order("Reserve 3", Order::Storm(UPSTAIRS)),
+            ],
+        },
+        Beat {
+            name: "trap",
+            when: &[
+                After("bait", 0.0),
+                In(GALLERY),
+                Any(&[There("Reserve 1", STAIRWELL), Down("Reserve 1")]),
+                Any(&[There("Reserve 2", STAIRWELL), Down("Reserve 2")]),
+                Any(&[There("Reserve 3", STAIRWELL), Down("Reserve 3")]),
+            ],
+            then: &[
+                Shut(FIRE_DOORS),
+                Order("Reserve 1", Order::Wait),
+                Order("Reserve 2", Order::Wait),
+                Order("Reserve 3", Order::Wait),
+                Goal("", Goal::Nowhere),
+                Checkpoint,
+            ],
+        },
+        Beat {
+            name: "locked in",
+            when: &[After("trap", 1.5)],
+            then: &[Say(SAYE, "Doors are shut. Both of them.")],
+        },
+        Beat {
+            name: "noon",
+            when: &[After("locked in", 2.0), Quiet],
+            then: &[
+                Sound("tram", None),
+                Say(
+                    CLERK,
+                    "River gates to the exchange. The first tram is across.",
+                ),
+                Say(VENN, "Third Company is clear for release."),
+                Lower,
+            ],
+        },
+        // No hurry. The player decides when.
+        Beat {
+            name: "discharge",
+            when: &[After("noon", 1.0), Quiet],
+            then: &[Control("Return control", EVERYWHERE)],
+        },
+        Beat {
+            name: "released",
+            when: &[After("discharge", 0.0), Pressed],
+            then: &[Release((13, 2))],
+        },
+        Beat {
+            name: "",
+            when: &[After("released", 3.0)],
+            then: &[Sound("tram", None)],
+        },
+        Beat {
+            name: "",
+            when: &[After("released", 2.0)],
+            then: &[Sound("heart", None)],
+        },
+        Beat {
+            name: "",
+            when: &[After("released", 3.1)],
+            then: &[Sound("heart", None)],
+        },
+        Beat {
+            name: "",
+            when: &[After("released", 4.2)],
+            then: &[Sound("heart", None)],
+        },
+        Beat {
+            name: "",
+            when: &[After("released", 5.3)],
+            then: &[Sound("heart", None)],
+        },
+        Beat {
+            name: "last word",
+            when: &[After("released", 6.0)],
+            then: &[Say(VALE, "Doc? You've still got my radio.")],
+        },
+        Beat {
+            name: "",
+            when: &[After("last word", 5.0)],
+            then: &[Win],
+        },
+        Beat {
+            name: "",
+            when: &[Down(VENN)],
+            then: &[Fail("Venn is dead")],
+        },
+        Beat {
+            name: "",
+            when: &[Down(SAYE)],
+            then: &[Fail("Saye is dead")],
         },
     ],
 };

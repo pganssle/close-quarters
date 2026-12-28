@@ -126,6 +126,8 @@ canvas { display: block; outline: none; }
 #objective { margin-top: 14px; font-size: 1.35rem; font-weight: 600; color: var(--accent); }
 #objective.new { animation: fresh 1.2s; }
 @keyframes fresh { 0%, 40% { color: #fff; } }
+#arms.control > :not(#weapon) { visibility: hidden; }
+#arms.control #weapon { font-size: 1.7rem; color: var(--accent); }
 #note { color: var(--dim); }
 #speech { left: 50%; bottom: 36px; translate: -50%; width: max-content; max-width: min(46vw, 620px);
   padding: 8px 16px 10px; background: #0b1114d9; font-size: 1.45rem; line-height: 1.25; text-align: center; text-wrap: balance; }

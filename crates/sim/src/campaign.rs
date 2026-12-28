@@ -32,6 +32,8 @@ pub struct Mission {
     pub rails: &'static [(At, At)],
     /// Machines that drown out every step while they run, after a bell.
     pub presses: Option<At>,
+    /// The way that a truck takes, once it is told to drive.
+    pub truck: &'static [At],
     /// Who carries stretchers: the one in front and the one behind.
     pub stretchers: &'static [(&'static str, &'static str)],
     /// How much of the damage from others Vale and friends take. Unlike in a
@@ -47,6 +49,9 @@ pub enum Gate {
     /// Bars that roll down from the ceiling.
     Grille,
     Door,
+    /// A boom at the height of a hip, which nobody gets past but everybody
+    /// sees over.
+    Barrier,
 }
 
 /// Things that are only there to be looked at.
@@ -57,6 +62,8 @@ pub enum Prop {
     Telephone,
     /// Hangs on a hook on the wall.
     Key,
+    /// Where dispatch assigns wards.
+    Switchboard,
     /// Lies on a desk.
     Register,
     /// Stands on the ground after it has been carried there.
@@ -101,6 +108,8 @@ pub enum Order {
     Hunt,
     /// Walk to a place, and fight whoever can be seen from there.
     Guard(At),
+    /// Walk along a route and fight on the way.
+    Storm(&'static [At]),
     /// Shoot at Vale, but say to which side of them first.
     Warn,
 }
@@ -123,6 +132,12 @@ pub enum When {
     In(Area),
     /// Vale is within so many metres of someone.
     Near(&'static str, f32),
+    /// Someone is in an area, alive.
+    There(&'static str, Area),
+    /// The truck is in an area.
+    Truck(Area),
+    /// The player pulls the trigger while Vale's hand is on a control.
+    Pressed,
     /// Someone has walked to the end of their route.
     Arrived(&'static str),
     Hurt(&'static str),
@@ -145,10 +160,25 @@ pub enum Do {
     Order(&'static str, Order),
     Open(&'static [At]),
     Shut(&'static [At]),
+    /// Someone changes sides.
+    Side(&'static str, Side),
+    /// The truck sets off.
+    Drive,
+    /// In an area, the trigger does something else, which this describes.
+    Control(&'static str, Area),
+    /// The trigger is a trigger again.
+    NoControl,
+    /// Vale lowers the weapon for good.
+    Lower,
+    /// Vale is no longer controlled by the player, and takes a few steps
+    /// towards a place.
+    Release(At),
     /// Someone shoots, and hits the wall over Vale's head.
     ShootOver(&'static str),
     /// At a place on the map, or in Vale's ear.
     Sound(&'static str, Option<At>),
+    /// A sound that someone makes.
+    SoundOf(&'static str, &'static str),
     /// Makes a sound over and over, so many seconds apart.
     Repeat(&'static str, At, f32),
     /// Ends that.

@@ -676,7 +676,9 @@ window.shell = (() => {
     text("health", Math.ceil(state.health));
     scale("health-bar", state.health / 100);
     scale("sprint-bar", state.sprint);
-    text("weapon", state.weapon);
+    const armed = state.control === null && !state.lowered;
+    text("weapon", state.control ?? (armed ? state.weapon : ""));
+    $("arms").classList.toggle("control", !armed);
     const usesAmmo = state.magazine > 0;
     text("loaded", usesAmmo ? state.loaded : "–");
     $("loaded").classList.toggle("empty", usesAmmo && state.loaded === 0);
@@ -812,7 +814,7 @@ window.shell = (() => {
     function place(map) {
       if (room === map || context?.state !== "running") return;
       room = map;
-      const indoor = map !== "Garden" && map !== "Rooftops";
+      const indoor = !["Garden", "Rooftops", "River gates"].includes(map);
       const seconds = indoor ? 1.5 : 0.9;
       const tail = context.createBuffer(2, context.sampleRate * seconds, context.sampleRate);
       for (let side = 0; side < 2; side++) {
@@ -958,6 +960,29 @@ window.shell = (() => {
         tone(to, 0, 1.6, 0.3, "sine", 72, 38);
         hiss(to, 0, 1.0, 0.22, "lowpass", 900, 180);
         hiss(to, 0.35, 0.9, 0.6, "highpass", 2600, 4200);
+      },
+      engine(to) {
+        for (let i = 0; i < 6; i++) tone(to, i * 0.17, 0.5, 0.15, "sawtooth", vary(46), 40, 0.03);
+        hiss(to, 0, 0.35, 1.0, "lowpass", 240, 200);
+      },
+      clatter(to) {
+        for (const [at, note] of [[0, 900], [0.11, 640], [0.19, 1150], [0.33, 700]]) {
+          hiss(to, at, 0.7, 0.05, "bandpass", vary(note * 2), note, 4);
+          tone(to, at, 0.25, 0.09, "triangle", vary(note), note * 0.8);
+        }
+      },
+      switch(to) {
+        for (let i = 0; i < 7; i++) hiss(to, i * 0.09, 0.6, 0.03, "bandpass", vary(1900), 1500, 3);
+      },
+      tram(to) {
+        for (const at of [0, 0.42]) {
+          tone(to, at, 0.45, 1.3, "sine", 1046, 1040);
+          tone(to, at, 0.2, 0.8, "sine", 2637, 2630);
+        }
+      },
+      heart(to) {
+        tone(to, 0, 0.9, 0.12, "sine", 62, 42);
+        tone(to, 0.19, 0.7, 0.12, "sine", 55, 40);
       },
       static(to) {
         hiss(to, 0, 0.6, 0.9, "bandpass", 2600, 900, 0.5);

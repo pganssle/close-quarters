@@ -269,8 +269,10 @@ impl World {
         for i in 0..self.players.len() {
             if self.players[i].alive() {
                 self.walk(i, dt);
-                self.heal(i, dt);
-                self.handle_weapon(i, dt);
+                if !self.hands_full(i) {
+                    self.heal(i, dt);
+                    self.handle_weapon(i, dt);
+                }
                 if !matches!(self.players[i].actor, Some(Actor::Cast(_))) {
                     self.collect(i);
                 }
