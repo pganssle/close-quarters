@@ -202,7 +202,7 @@ const fn crew(name: &'static str, at: At, look: u32, noise: Option<&'static str>
         side: Side::Friend,
         at,
         look,
-        health: 100.0,
+        health: 70.0,
         weapon: Weapon::Knife,
         noise,
     }
@@ -262,7 +262,7 @@ const VISITING_HOURS: Mission = Mission {
                 After("first ambush", 2.0),
                 Any(&[Down("Southwest"), After("first ambush", 9.0)]),
             ],
-            then: &[Enter("Southeast", Order::Hunt)],
+            then: &[Enter("Southeast", Order::Attack(PORTER))],
         },
         Beat {
             name: "to the pool",
@@ -293,12 +293,12 @@ const VISITING_HOURS: Mission = Mission {
                 After("to the bank", 3.0),
                 Any(&[Down("Northwest"), After("to the bank", 10.0)]),
             ],
-            then: &[Enter("Northeast", Order::Hunt)],
+            then: &[Enter("Northeast", Order::Attack(ORDERLY))],
         },
         Beat {
             name: "rear",
             when: &[Down("Northwest"), Down("Northeast")],
-            then: &[Enter("Last", Order::Hunt)],
+            then: &[Enter("Last", Order::Attack(ORDERLY))],
         },
         Beat {
             name: "bank",

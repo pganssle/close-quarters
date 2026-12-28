@@ -32,6 +32,8 @@ const PRESS_STROKE: f32 = 1.1;
 /// Metres per second, and metres between the sounds of its engine.
 const TRUCK_SPEED: f32 = 2.2;
 const TRUCK_NOISE: f32 = 2.4;
+/// How much of the damage of the player's stray shots friends take.
+const FRIENDLY_FIRE: f32 = 0.35;
 /// How long Vale walks after having been released, in seconds.
 const OWN_STEPS: f32 = 1.8;
 /// Metres someone walks between the sounds they make while they do.
@@ -178,8 +180,18 @@ impl Stage {
 
     /// How much of the damage someone takes from a shot.
     pub fn mercy(&self, shooter: &Player, victim: &Player) -> f32 {
-        // Everyone else is at the mercy of the player.
-        if self.side(shooter).is_none() || self.side(victim) == Some(Side::Hostile) {
+        // The player has to come to the rescue of whoever is attacked.
+        let attacks = shooter.actor.is_some_and(|actor| {
+            matches!(actor, Actor::Cast(index)
+                if matches!(self.script.cast[index].order, Order::Attack(_)))
+        });
+        let rescue = attacks && self.side(victim) == Some(Side::Friend);
+        if self.side(shooter).is_none() && self.side(victim) == Some(Side::Friend) {
+            // It is hard to tell who is in the way.
+            FRIENDLY_FIRE
+        } else if rescue || self.side(shooter).is_none() || self.side(victim) == Some(Side::Hostile)
+        {
+            // Everyone else is at the mercy of the player.
             1.0
         } else {
             self.mission.mercy
@@ -300,6 +312,14 @@ impl World {
             p.health = MAX_HEALTH;
             p.sprint = 1.0;
             p.winded = false;
+        }
+        for p in &mut players {
+            if let Some(Actor::Cast(index)) = p.actor
+                && stage.side(p) == Some(Side::Friend)
+                && p.alive()
+            {
+                p.health = stage.mission.cast[index].health;
+            }
         }
         stage.saved = Some(Box::new(Saved {
             script: stage.script.clone(),
@@ -648,6 +668,8 @@ impl World {
             .map(|role| Some(self.players.iter().find(|p| Some(p.id) == role.id)?.pos))
             .collect();
 
+        let ids: Vec<_> = stage.script.cast.iter().map(|role| role.id).collect();
+
         for p in self.players.iter_mut().filter(|p| p.alive()) {
             let Some(Actor::Cast(index)) = p.actor else {
                 continue;
@@ -672,7 +694,7 @@ impl World {
                         None => look_at(&self.map, p, leader, dt),
                     }
                 }
-                Order::Hunt | Order::Guard(_) | Order::Storm(_) => {
+                Order::Hunt | Order::Attack(_) | Order::Guard(_) | Order::Storm(_) => {
                     let stand = p.stand();
                     let brain = p.brain.get_or_insert_default();
                     let post = match role.order {
@@ -686,7 +708,21 @@ impl World {
                         }
                         _ => None,
                     };
-                    if let Some(goal) = post.or(eyes_on) {
+                    // Until they are shot at themselves.
+                    let prey = match role.order {
+                        Order::Attack(name) if p.health >= stage.mission.cast[index].health => {
+                            Some(stage.mission.part(name))
+                        }
+                        _ => None,
+                    };
+                    let prey_at = prey.and_then(|part| pos_of[part]);
+                    let prey = prey.and_then(|part| ids[part]);
+                    let targets: Vec<_> = targets
+                        .iter()
+                        .filter(|(id, _)| prey.is_none_or(|prey| *id == prey))
+                        .copied()
+                        .collect();
+                    if let Some(goal) = post.or(prey_at).or(eyes_on) {
                         brain.seek(goal);
                     }
                     let senses = Senses {

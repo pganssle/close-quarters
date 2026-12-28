@@ -106,6 +106,8 @@ pub enum Order {
     Follow(&'static str, f32),
     /// Find Vale and fight.
     Hunt,
+    /// Goes after someone else in the cast, until the player intervenes.
+    Attack(&'static str),
     /// Walk to a place, and fight whoever can be seen from there.
     Guard(At),
     /// Walk along a route and fight on the way.

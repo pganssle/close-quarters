@@ -26,9 +26,16 @@ impl Player {
         }
         if self.control().is_none()
             && let Some(at) = self.enemy()
-            && self.shoot(at)
         {
-            return;
+            if self.friend_in_line(at.pos) {
+                return self.walk_to(at.pos);
+            }
+            if self.shoot(at) {
+                return;
+            }
+        }
+        if let Some(at) = self.attacker() {
+            return self.walk_to(at);
         }
         match self.now.scene.as_ref().and_then(|scene| scene.goal) {
             Some(goal) if goal.distance(self.me().pos) > self.reach(goal) => self.walk_to(goal),
@@ -37,6 +44,30 @@ impl Player {
                 ..Input::default()
             }),
         }
+    }
+
+    fn friend_in_line(&self, at: Vec2) -> bool {
+        let me = self.me().pos;
+        let way = at - me;
+        let friends = &self.now.scene.as_ref().unwrap().friends;
+        let mut others = self.now.players.iter().filter(|p| friends.contains(&p.id));
+        others.any(|p| {
+            let along = ((p.pos - me).dot(way) / way.length_squared()).clamp(0.0, 1.0);
+            p.pos.distance(me + way * along) < 0.9
+        })
+    }
+
+    /// Whoever shot last while there is someone to protect. The radar shows them.
+    fn attacker(&self) -> Option<Vec2> {
+        if self.objective() != "Cover the stretcher crew" {
+            return None;
+        }
+        let shot = self.events.iter().rev().find_map(|e| match e {
+            Event::Shot { by, .. } if *by != self.me => Some(*by),
+            _ => None,
+        })?;
+        let shooter = self.now.players.iter().find(|p| p.id == shot)?;
+        shooter.alive().then_some(shooter.pos)
     }
 
     /// How close to get to a goal. People don't like to be walked into.
@@ -127,6 +158,9 @@ fn missions_only_refer_to_what_exists() {
                     Do::Enter(who, order) | Do::Order(who, order) => {
                         mission.part(who);
                         match order {
+                            Order::Attack(victim) => {
+                                mission.part(victim);
+                            }
                             Order::Go(route, _) | Order::Storm(route) => {
                                 assert!(route.iter().all(|at| open_ground(&map, *at)));
                             }
@@ -185,10 +219,44 @@ fn the_stretcher_crew_waits_for_vale() {
         if at.is_none_or(|at| !player.shoot(at)) {
             player.walk_to(corner);
         }
+        if player.now.own.respawn.is_some() {
+            break;
+        }
+        assert_eq!(player.position("Porter"), Some(start));
     }
-    assert_eq!(player.position("Southeast"), None);
-    assert_eq!(player.position("Porter"), Some(start));
     player.follow_until(60, |p| p.position("Porter") != Some(start));
+}
+
+#[test]
+fn the_crew_falls_if_nobody_covers_it() {
+    let mut player = play(1);
+    player.follow_until(60, |p| p.position("Southeast").is_some());
+    while player.position("Southwest").is_some() {
+        player.follow();
+    }
+    let health = |p: &Player| {
+        p.now
+            .players
+            .iter()
+            .find(|p| p.name == "Porter")
+            .unwrap()
+            .health
+    };
+    let mut hit = None;
+    let mut ticks = 0;
+    while player.now.own.respawn.is_none() {
+        player.act(Input::default());
+        ticks += 1;
+        assert!(ticks < 120 * SECOND, "nobody goes after the crew");
+        if hit.is_none() && health(&player) < 70.0 {
+            hit = Some(ticks);
+        }
+    }
+    let failure = &player.now.scene.as_ref().unwrap().failure;
+    assert_eq!(failure, "The stretcher crew is down");
+    // There is time to do something about it.
+    let left = (ticks - hit.unwrap()) / SECOND;
+    assert!((10..40).contains(&left), "{left} s");
 }
 
 #[test]

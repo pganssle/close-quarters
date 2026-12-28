@@ -58,6 +58,8 @@ pub struct Game {
     since_hud: f32,
     /// Distance each player has walked since their last footstep.
     strides: Vec<(PlayerId, Vec2, f32)>,
+    /// The friend who was hit last, and how many seconds ago.
+    ally_hit: Option<(PlayerId, f32)>,
     /// Where enemies were last noticed, and how many seconds ago.
     spotted: Vec<(PlayerId, Vec2, f32)>,
     /// In the tutorial, until the player first does something.
@@ -91,6 +93,7 @@ impl Default for Game {
             since_send: 0.0,
             since_hud: 0.0,
             strides: Vec::new(),
+            ally_hit: None,
             spotted: Vec::new(),
             asleep: false,
             stirred: 0.0,
@@ -440,6 +443,9 @@ impl Game {
                     });
                 } else {
                     self.voice_from(victim, "yelp");
+                    if self.is_ally(victim) {
+                        self.ally_hit = Some((victim, 0.0));
+                    }
                     if by == me && self.is_double(victim) {
                         self.voice_from(me, "hurt");
                         self.mood.react(Stimulus::Hurt {
@@ -735,6 +741,9 @@ pub fn radar(mut game: ResMut<Game>, time: Res<Time>) {
     for (.., age) in &mut game.spotted {
         *age += dt;
     }
+    game.ally_hit = game
+        .ally_hit
+        .and_then(|(id, age)| (age < 2.0).then_some((id, age + dt)));
     let gone: Vec<PlayerId> = game
         .opponents()
         .filter(|p| !p.alive())
@@ -756,10 +765,15 @@ pub fn radar(mut game: ResMut<Game>, time: Res<Time>) {
         .iter()
         .map(|(_, at, age)| mark(*at, 1.0 - age / RADAR_MEMORY, 0.0));
     // Friends answer when called.
-    let friends = game
-        .opponents()
-        .filter(|p| game.is_ally(p.id))
-        .map(|p| mark(p.pos, 1.0, 1.0));
+    let friends = game.opponents().filter(|p| game.is_ally(p.id)).map(|p| {
+        // Blinks while they are being shot at.
+        let hit = game.ally_hit.filter(|(id, _)| *id == p.id);
+        let kind = match hit {
+            Some((_, age)) if age % 0.4 < 0.2 => 0.0,
+            _ => 1.0,
+        };
+        mark(p.pos, 1.0, kind)
+    });
     let goal = game.scene().and_then(|scene| scene.goal);
     let goal = goal.map(|at| mark(at, 1.0, 2.0));
     let blips: Vec<f32> = goal
