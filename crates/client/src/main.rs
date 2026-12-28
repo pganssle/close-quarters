@@ -15,7 +15,10 @@ mod scenery;
 mod shell;
 mod wardrobe;
 
-use bevy::{prelude::*, window::WindowResolution};
+use bevy::{
+    prelude::*,
+    window::{WindowResizeConstraints, WindowResolution},
+};
 
 fn main() {
     App::new()
@@ -26,6 +29,12 @@ fn main() {
                 // The page handles its own keys and mouse.
                 prevent_default_event_handling: false,
                 resolution: WindowResolution::new(1280, 720),
+                // Slow phones draw a small picture, which the page enlarges.
+                resize_constraints: WindowResizeConstraints {
+                    min_width: 1.0,
+                    min_height: 1.0,
+                    ..default()
+                },
                 ..default()
             }),
             ..default()
