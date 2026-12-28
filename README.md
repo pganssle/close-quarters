@@ -80,3 +80,8 @@ Add `?pose=fear` (or calm, pain, joy, aim, fire, left, wrecked, dead) and
 `.github/workflows/pages.yml` runs the tests on every push to `main`, and then
 builds the game and deploys it to GitHub Pages. In the repository's settings,
 the source for Pages has to be "GitHub Actions".
+
+## License
+
+The game code is licensed under the [Apache License 2.0](LICENSE).
+See the [asset credits](assets/README.md) for artwork sources and terms.

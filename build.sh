@@ -17,6 +17,7 @@ cargo build -p client --target wasm32-unknown-unknown --profile "$profile"
 
 rm -rf target/dist
 mkdir -p target/dist
+cp LICENSE target/dist/
 .tools/bin/wasm-bindgen --target no-modules --no-typescript --out-dir target/dist \
     "target/wasm32-unknown-unknown/$profile/client.wasm"
 cp web/index.html web/style.css web/icon.svg target/dist/
