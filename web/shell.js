@@ -2,6 +2,7 @@
 // crates/client/src/shell.rs lists what the game calls on `window.shell`.
 
 import { fromCode, toCode } from "./avatar.js";
+import { Feed } from "./feed.js";
 import { decode } from "./link.js";
 import { Hosting, Joining } from "./peers.js";
 
@@ -57,6 +58,13 @@ window.shell = (() => {
   $("name").value = query.get("name") || saved.get("name", "") || randomName();
   $("sensitivity").value = saved.get("sensitivity", 1);
   $("sensitivity").addEventListener("input", (e) => saved.set("sensitivity", e.target.value));
+  const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  for (const [key, standard] of [["captions", true], ["interference", !calm]]) {
+    const box = $(`${key}-on`);
+    box.checked = saved.get(key, String(standard)) === "true";
+    box.addEventListener("change", () => saved.set(key, String(box.checked)));
+  }
+  const camera = new Feed($, (key) => $(`${key}-on`).checked);
   for (const button of document.querySelectorAll(".open-settings")) {
     button.addEventListener("click", () => $("settings").showModal());
   }
@@ -461,6 +469,7 @@ window.shell = (() => {
     function begin() {
       inbox = [];
       joinPending = true;
+      camera.reset();
       $("menu").hidden = true;
       showControls();
     }
@@ -507,7 +516,7 @@ window.shell = (() => {
       const joining = new Joining({
         opened: begin,
         message: deliver,
-        closed: () => link === joining && showMenu("The host has left, or the connection was lost."),
+        closed: () => link === joining && showMenu("Host disconnected. Match ended."),
       });
       link = joining;
       return joining.start(invite);
@@ -560,10 +569,12 @@ window.shell = (() => {
     owned = state.weapons.map((w) => w.owned);
     heldWeapon = state.weapons.findIndex((w) => w.held);
     $("hud").hidden = false;
+    camera.update(state, $("name").value);
+    sound.place(state.map);
     $("hud").classList.toggle("low", state.health < 35);
     const seconds = Math.max(0, Math.ceil(state.timeLeft));
     text("time", `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`);
-    text("map", state.intermission ? "until the next match" : state.map);
+    text("map", state.intermission ? "until the next match" : "");
     text("health", Math.ceil(state.health));
     scale("health-bar", state.health / 100);
     scale("sprint-bar", state.sprint);
@@ -573,6 +584,10 @@ window.shell = (() => {
     $("loaded").classList.toggle("empty", usesAmmo && state.loaded === 0);
     text("reserve", usesAmmo ? `/ ${state.reserve}` : "");
     scale("reload-bar", state.reloading ?? 0);
+    if ($("rounds").children.length !== state.magazine) {
+      $("rounds").replaceChildren(...Array.from({ length: state.magazine }, () => document.createElement("i")));
+    }
+    [...$("rounds").children].forEach((round, i) => round.classList.toggle("spent", i >= state.loaded));
     if ($("slots").children.length !== state.weapons.length) {
       $("slots").replaceChildren(...state.weapons.map((w, i) => {
         const item = document.createElement("li");
@@ -596,7 +611,7 @@ window.shell = (() => {
       walls.width = columns * TILE;
       walls.height = (tiles.length / columns) * TILE;
       const c = walls.getContext("2d");
-      const colors = ["#5c564c", "#1b1815", "#8a6a3c"]; // Floor, wall, crate.
+      const colors = ["#45575c", "#0d1417", "#8a7a4c"]; // Floor, wall, crate.
       tiles.forEach((tile, i) => {
         c.fillStyle = colors[tile];
         c.fillRect((i % columns) * TILE, Math.floor(i / columns) * TILE, TILE, TILE);
@@ -606,7 +621,7 @@ window.shell = (() => {
       const size = $("radar").width;
       const c = canvas2d;
       c.setTransform(1, 0, 0, 1, 0, 0);
-      c.fillStyle = "#1b1815";
+      c.fillStyle = "#0d1417";
       c.fillRect(0, 0, size, size);
       c.translate(size / 2, size / 2);
       c.rotate(yaw);
@@ -640,7 +655,7 @@ window.shell = (() => {
     $("scores").hidden = !show;
     if (!show) return;
     const winner = latest.players[0];
-    text("scores-title", over ? `${winner.name} ${winner.me ? "(you) won" : "won"}` : "Scores");
+    text("scores-title", over ? (winner.me ? "Victory" : `Defeat · ${winner.name} won`) : "Scores");
     $("score-rows").replaceChildren(...latest.players.map((p) => {
       const row = document.createElement("tr");
       row.className = `${p.me ? "me" : ""} ${p.bot ? "bot" : ""}`;
@@ -663,7 +678,7 @@ window.shell = (() => {
 
   function feed(killer, weapon, victim, mine) {
     const item = document.createElement("li");
-    item.textContent = `${killer} [${weapon}] ${victim}`;
+    item.textContent = `${killer} · ${weapon} · ${victim}`;
     item.classList.toggle("mine", mine);
     item.addEventListener("animationend", () => item.remove());
     $("feed").append(item);
@@ -678,12 +693,54 @@ window.shell = (() => {
     let output = null;
     let noise = null;
     let nextBeat = 0;
+    let echo = null;
+    let room = null;
+    let air = [];
+
+    /** Changes the echo and the background noise to those of a map. */
+    function place(map) {
+      if (room === map || context?.state !== "running") return;
+      room = map;
+      const indoor = map !== "Garden" && map !== "Rooftops";
+      const seconds = indoor ? 1.5 : 0.9;
+      const tail = context.createBuffer(2, context.sampleRate * seconds, context.sampleRate);
+      for (let side = 0; side < 2; side++) {
+        const samples = tail.getChannelData(side);
+        let smooth = 0;
+        for (let i = 0; i < samples.length; i++) {
+          const t = i / samples.length;
+          // High notes die first, and outdoors little comes back at all.
+          smooth += (Math.random() * 2 - 1 - smooth) * (0.7 - 0.6 * t);
+          samples[i] = smooth * (1 - t) ** 3 * (indoor ? 1 : 0.45);
+        }
+      }
+      echo.buffer = tail;
+      for (const node of air) node.stop();
+      const wind = new AudioBufferSourceNode(context, { buffer: noise, loop: true, playbackRate: 0.5 });
+      const filter = new BiquadFilterNode(context, { type: "lowpass", frequency: indoor ? 140 : 420, Q: 0.6 });
+      const gusts = new OscillatorNode(context, { frequency: 0.11 });
+      const loudness = new GainNode(context, { gain: indoor ? 0.09 : 0.05 });
+      gusts.connect(new GainNode(context, { gain: indoor ? 0.01 : 0.03 })).connect(loudness.gain);
+      wind.connect(filter).connect(loudness).connect(output);
+      air = [wind, gusts];
+      if (indoor) {
+        // Lamps on a tired generator.
+        const hum = new OscillatorNode(context, { type: "triangle", frequency: 50 });
+        hum.connect(new GainNode(context, { gain: 0.012 })).connect(output);
+        air.push(hum);
+      }
+      for (const node of air) node.start();
+    }
 
     function unlock() {
       if (context) return void context.resume();
       context = new AudioContext();
-      output = new DynamicsCompressorNode(context, { threshold: -14, ratio: 6 });
-      output.connect(new GainNode(context, { gain: 0.7 })).connect(context.destination);
+      output = new GainNode(context);
+      const press = new DynamicsCompressorNode(context, { threshold: -14, ratio: 6 });
+      output.connect(press);
+      echo = new ConvolverNode(context);
+      output.connect(new GainNode(context, { gain: 0.5 })).connect(echo).connect(press);
+      press.connect(new GainNode(context, { gain: 0.7 })).connect(context.destination);
       noise = context.createBuffer(1, context.sampleRate, context.sampleRate);
       const samples = noise.getChannelData(0);
       for (let i = 0; i < samples.length; i++) samples[i] = Math.random() * 2 - 1;
@@ -742,6 +799,10 @@ window.shell = (() => {
         hiss(to, 0, 1.0, 0.11, "lowpass", vary(7000), 900);
         tone(to, 0, 0.8, 0.07, "square", vary(170), 60);
       },
+      distant(to) {
+        hiss(to, 0.5, 3.2, 1.8, "lowpass", vary(150), 45);
+        tone(to, 0.5, 2.2, 0.9, "sine", vary(48), 24);
+      },
       swing: (to) => hiss(to, 0, 0.45, 0.2, "bandpass", vary(700), 2300, 2),
       impact: (to) => hiss(to, 0.02, 0.5, 0.07, "bandpass", vary(2600), 900, 1.5),
       whizz: (to) => hiss(to, 0, 0.7, 0.16, "bandpass", 5200, 1500, 6),
@@ -790,6 +851,7 @@ window.shell = (() => {
 
     return {
       unlock,
+      place,
       play(name, left, ahead, volume) {
         if (context?.state !== "running") return;
         const gain = new GainNode(context, { gain: volume });
@@ -829,7 +891,10 @@ window.shell = (() => {
     announce,
     radarMap: radar.map,
     radar: radar.draw,
-    sound: sound.play,
+    sound(name, left, ahead, volume) {
+      sound.play(name, left, ahead, volume);
+      camera.heard(name, left, ahead);
+    },
     pose: () => debug("pose") ?? undefined,
     ready() {
       Host = game.Host;

@@ -20,14 +20,22 @@ mkdir -p target/dist
 cp LICENSE target/dist/
 .tools/bin/wasm-bindgen --target no-modules --no-typescript --out-dir target/dist \
     "target/wasm32-unknown-unknown/$profile/client.wasm"
-cp web/index.html web/style.css web/icon.svg target/dist/
+cp web/index.html web/icon.svg target/dist/
+# Fonts are files too, as far as a page opened from disk is concerned.
+{
+    for weight in 500 700; do
+        printf '@font-face { font-family: "Barlow Condensed"; font-weight: %s; src: url(data:font/woff2;base64,%s); }\n' \
+            "$weight" "$(base64 --wrap=0 "assets/fonts/barlow-condensed-$weight.woff2")"
+    done
+    cat web/style.css
+} > target/dist/style.css
 
 # Browsers refuse to load modules or fetch files for a page opened from disk.
 # They do run plain scripts, so everything is turned into those: our modules
 # are joined into one, and the WebAssembly becomes compressed text.
 {
     echo '"use strict"; (() => {'
-    sed -E '/^import .* from "\.\/.*";$/d; s/^export //' web/link.js web/avatar.js web/peers.js web/shell.js
+    sed -E '/^import .* from "\.\/.*";$/d; s/^export //' web/link.js web/avatar.js web/feed.js web/peers.js web/shell.js
     echo '})();'
 } > target/dist/page.js
 level=9

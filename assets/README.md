@@ -10,6 +10,9 @@ deserved.
   repository and its `makehuman_system_assets_cc0.zip`. The wounds and the
   stubble are drawn by the script below.
 
+- `fonts/`: [Barlow Condensed](https://github.com/jpt/barlow), under the SIL
+  Open Font License, unlike the rest.
+
 The textures are the 1K versions shrunk to 512 pixels. The props are the 1K
 glTF versions, converted and reduced with
 
