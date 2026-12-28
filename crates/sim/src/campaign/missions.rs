@@ -96,10 +96,9 @@ const MORNING_CHECK: Mission = Mission {
             when: &[After("taps", 0.9)],
             then: &[Call(SAYE, "Duck!")],
         },
-        // TODO: once Vale can duck, let this one hit whoever did not.
         Beat {
             name: "shot",
-            when: &[After("duck", 0.9)],
+            when: &[After("duck", 1.3)],
             then: &[ShootOver(SAYE)],
         },
         Beat {

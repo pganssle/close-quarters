@@ -10,7 +10,7 @@ pub type Look = [u8; 14];
 
 /// Bumped whenever a message changes shape, so that two browsers holding
 /// different versions of the page find out instead of misreading bytes.
-pub const VERSION: u16 = 5;
+pub const VERSION: u16 = 6;
 
 pub const MAX_NAME_CHARS: usize = 16;
 

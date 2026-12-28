@@ -71,6 +71,13 @@ impl Player {
         }
     }
 
+    fn shoot_place(&mut self, pos: Vec2) -> bool {
+        self.shoot(crate::Stand {
+            pos,
+            ..crate::Stand::default()
+        })
+    }
+
     fn heard(&self, line: &str) -> usize {
         let said = |e: &&Event| matches!(e, Event::Said { text, .. } if text == line);
         self.events.iter().filter(said).count()
@@ -190,7 +197,7 @@ fn losing_the_stretcher_crew_leads_back_to_the_pool() {
     player.follow_until(120, |p| p.checkpoints() == 1);
     while player.now.own.respawn.is_none() {
         let porter = player.position("Porter").unwrap();
-        if !player.shoot(porter) {
+        if !player.shoot_place(porter) {
             player.walk_to(porter);
         }
     }
@@ -460,7 +467,7 @@ fn dying_on_the_gallery_brings_the_reserve_back() {
 }
 
 #[test]
-fn the_first_shot_goes_over_vales_head() {
+fn saye_fires_once_before_he_is_marched_off() {
     let mut player = play(0);
     let from = player.me().pos;
     while player.heard("That's Saye. Don't hit him.") == 0 {
@@ -468,7 +475,6 @@ fn the_first_shot_goes_over_vales_head() {
     }
     let shots = |e: &&Event| matches!(e, Event::Shot { .. });
     assert_eq!(player.events.iter().filter(shots).count(), 1);
-    assert_eq!(player.me().health, crate::MAX_HEALTH);
     assert!(player.me().pos.distance(from) < 0.1);
 }
 
@@ -495,11 +501,7 @@ fn shooting_saye_leads_back_to_the_checkpoint() {
     let conversation = player.heard("That's Saye. Don't hit him.");
     while player.now.own.respawn.is_none() {
         let saye = player.position("Saye").unwrap();
-        let stand = crate::Stand {
-            pos: saye,
-            ..Default::default()
-        };
-        if !player.shoot(stand) {
+        if !player.shoot_place(saye) {
             player.walk_to(saye);
         }
     }
@@ -513,6 +515,23 @@ fn shooting_saye_leads_back_to_the_checkpoint() {
     // Nobody wants to hear the same conversation again.
     player.follow_until(120, Player::finished);
     assert_eq!(player.heard("That's Saye. Don't hit him."), conversation);
+}
+
+#[test]
+fn ducking_when_told_to_avoids_the_first_shot() {
+    let health_after = |duck: bool| {
+        let mut player = play(0);
+        while player.heard("That's Saye. Don't hit him.") == 0 {
+            player.act(Input {
+                yaw: player.me().yaw,
+                duck: duck && player.heard("Duck!") > 0,
+                ..Input::default()
+            });
+        }
+        player.me().health
+    };
+    assert_eq!(health_after(true), crate::MAX_HEALTH);
+    assert!(health_after(false) < crate::MAX_HEALTH);
 }
 
 #[test]

@@ -512,19 +512,29 @@ impl World {
         }
     }
 
+    /// Fires at head height, which only hurts a patient who stands there.
     fn shoot_over(&mut self, stage: &Stage, name: &str) {
-        let Some((by, target)) = self.member(stage, name).zip(self.patient()) else {
+        let id = stage.script.cast[stage.mission.part(name)].id;
+        let shooter = self.players.iter().position(|p| Some(p.id) == id);
+        let patient = self.players.iter().position(|p| p.actor.is_none());
+        let Some((shooter, victim)) = shooter.zip(patient) else {
             return;
         };
+        let (by, target) = (&self.players[shooter], &self.players[victim]);
+        let weapon = by.weapon;
         let dir = (target.pos - by.pos).normalize_or(forward(by.yaw));
-        let range = by.weapon.spec().range;
-        let end = by.pos + dir * self.map.raycast(by.pos, dir, range);
+        let wall = self.map.raycast(by.pos, dir, weapon.spec().range);
+        let distance = target.pos.distance(by.pos);
+        let hit = target.alive() && target.duck < 0.5 && distance < wall;
         self.events.push(Event::Shot {
             by: by.id,
-            weapon: by.weapon,
+            weapon,
             from: by.pos,
-            ends: vec![end],
+            ends: vec![by.pos + dir * if hit { distance } else { wall }],
         });
+        if hit {
+            self.hurt(victim, shooter, weapon.spec().damage, weapon);
+        }
     }
 
     /// Rings the bell and runs the presses.
