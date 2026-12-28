@@ -46,7 +46,23 @@ function watch(peer, channel, { opened, message, closed }) {
   return close;
 }
 
-function transmit(channel, bytes) {
+/** What gets lost on the way is not sent again, and holds nothing up. */
+const FAST = { ordered: false, maxRetransmits: 0 };
+/** Bytes that may wait to go out before newer ones are pointless. */
+const FAST_BACKLOG = 1 << 14;
+
+/** Takes messages from the channel for those that may get lost. */
+function listen(channel, message) {
+  channel.binaryType = "arraybuffer";
+  channel.onmessage = (event) => message(new Uint8Array(event.data));
+}
+
+/** Sends over the first channel, or the fast one if the message isn't vital. */
+function transmit(channel, fast, bytes, vital) {
+  if (!vital && fast?.readyState === "open") {
+    if (fast.bufferedAmount < FAST_BACKLOG) fast.send(bytes);
+    return;
+  }
   if (channel?.readyState !== "open") return;
   if (channel.bufferedAmount > BACKLOG) channel.close();
   else channel.send(bytes);
@@ -55,7 +71,7 @@ function transmit(channel, bytes) {
 export class Hosting {
   #events;
   #nextId = 1;
-  /** The seat the current invite is for: {peer, channel, own}. */
+  /** The seat the current invite is for: {peer, channel, fast, own}. */
   #open = null;
   #taken = new Map();
   #stopped = false;
@@ -69,10 +85,11 @@ export class Hosting {
   async invite() {
     const peer = makePeer(await makeCertificate());
     const channel = peer.createDataChannel("game");
+    const fast = peer.createDataChannel("fast", FAST);
     const own = await settle(peer, await peer.createOffer());
     if (this.#stopped) return peer.close();
     if (own.routes.length === 0) throw new Error("This computer is not on a network.");
-    this.#open = { peer, channel, own };
+    this.#open = { peer, channel, fast, own };
     this.#events.invite(encode(own));
   }
 
@@ -83,7 +100,7 @@ export class Hosting {
     if (!this.#open || !reply.answers(this.#open.own)) {
       throw new Error("That reply is for an earlier invite. Send them the current one.");
     }
-    const { peer, channel } = this.#open;
+    const { peer, channel, fast } = this.#open;
     this.#open = null;
     const id = this.#nextId++;
     const connected = new Promise((resolve, reject) => {
@@ -91,7 +108,8 @@ export class Hosting {
       const close = watch(peer, channel, {
         opened: () => {
           open = true;
-          this.#taken.set(id, { peer, channel });
+          this.#taken.set(id, { peer, channel, fast });
+          listen(fast, (bytes) => this.#taken.has(id) && this.#events.message(id, bytes));
           this.#events.opened(id);
           resolve();
         },
@@ -108,8 +126,9 @@ export class Hosting {
     return connected;
   }
 
-  send(id, bytes) {
-    transmit(this.#taken.get(id)?.channel, bytes);
+  send(id, bytes, vital) {
+    const { channel, fast } = this.#taken.get(id) ?? {};
+    transmit(channel, fast, bytes, vital);
   }
 
   stop() {
@@ -124,6 +143,7 @@ export class Joining {
   #events;
   #peer = null;
   #channel = null;
+  #fast = null;
   #stopped = false;
 
   /** @param events `opened()`, `message(bytes)`, `closed()` */
@@ -143,6 +163,11 @@ export class Joining {
     const peer = makePeer(certificate);
     this.#peer = peer;
     peer.ondatachannel = ({ channel }) => {
+      if (channel.label === "fast") {
+        this.#fast = channel;
+        listen(channel, (bytes) => this.#stopped || this.#events.message(bytes));
+        return;
+      }
       this.#channel = channel;
       watch(peer, channel, this.#events);
     };
@@ -159,8 +184,8 @@ export class Joining {
     return settle(peer, await peer.createAnswer());
   }
 
-  send(bytes) {
-    transmit(this.#channel, bytes);
+  send(bytes, vital) {
+    transmit(this.#channel, this.#fast, bytes, vital);
   }
 
   stop() {

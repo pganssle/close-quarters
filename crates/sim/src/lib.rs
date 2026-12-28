@@ -12,9 +12,11 @@ pub mod host;
 pub mod map;
 #[cfg(test)]
 mod playtest;
+pub mod predict;
 pub mod protocol;
 pub mod rng;
 mod tutorial;
+pub mod walk;
 pub mod weapon;
 pub mod world;
 

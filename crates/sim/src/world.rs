@@ -1,14 +1,13 @@
 use crate::{
-    EYE_HEIGHT, Input, MAX_HEALTH, Map, PLAYER_RADIUS, PlayerId, PlayerView, Snapshot, Stand,
-    bearing,
+    EYE_HEIGHT, Input, MAX_HEALTH, Map, PlayerId, PlayerView, Snapshot, Stand, bearing,
     bot::{Brain, Senses},
     forward,
     map::{Actor, PickupKind},
     protocol::Look,
     protocol::{Event, Own, clean_name},
-    right,
     rng::Rng,
     tutorial,
+    walk::Body,
     weapon::{Slot, Weapon},
 };
 use glam::Vec2;
@@ -16,14 +15,6 @@ use stage::Stage;
 
 mod stage;
 
-const WALK_SPEED: f32 = 3.6;
-const SPRINT_FACTOR: f32 = 1.6;
-/// Enough to get onto a crate, in metres per second.
-const JUMP_SPEED: f32 = 5.2;
-const GRAVITY: f32 = 13.0;
-/// Seconds of sprinting in a full tank, and seconds to refill it.
-const SPRINT_DRAIN: f32 = 4.0;
-const SPRINT_REFILL: f32 = 6.0;
 const RESPAWN_DELAY: f32 = 4.0;
 const PICKUP_DELAY: f32 = 15.0;
 const PICKUP_REACH: f32 = 1.0;
@@ -36,10 +27,6 @@ const HEALTH_PACK: f32 = 50.0;
 const MAX_MEDPACKS: u8 = 2;
 /// Seconds it takes to use a med pack.
 const HEAL_TIME: f32 = 2.0;
-/// Seconds to get all the way down, or back up.
-const DUCK_TIME: f32 = 0.22;
-/// Walking speed when ducked or using a med pack, relative to a normal walk.
-const CREEP: f32 = 0.5;
 /// A crouch steadies the gun.
 const DUCKED_SPREAD: f32 = 0.6;
 const INTERMISSION: f32 = 10.0;
@@ -233,21 +220,31 @@ impl World {
         self.balance_bots();
     }
 
-    pub fn set_input(&mut self, id: PlayerId, input: Input) {
-        let Some(p) = self.players.iter_mut().find(|p| p.id == id) else {
-            return;
-        };
+    /// Sets what a player holds. `clicked` is whether the trigger was pulled
+    /// just now.
+    pub fn set_input(&mut self, id: PlayerId, input: Input, clicked: bool) {
+        self.press_buttons(id, input, clicked);
         // One NaN from a client would spread to everyone's positions.
         if !input.yaw.is_finite() || !input.walk.is_finite() {
             return;
         }
-        p.clicked |= input.fire && !p.input.fire;
+        if let Some(p) = self.players.iter_mut().find(|p| p.id == id) {
+            let select = input.select.or(p.input.select);
+            p.input = Input { select, ..input };
+            p.input_age = 0.0;
+        }
+    }
+
+    /// Only counts what was pressed, not what is held.
+    pub fn press_buttons(&mut self, id: PlayerId, input: Input, clicked: bool) {
+        let Some(p) = self.players.iter_mut().find(|p| p.id == id) else {
+            return;
+        };
+        p.clicked |= clicked;
         p.reload_pressed |= input.reload;
         p.jump_pressed |= input.jump;
         p.heal_pressed |= input.heal;
-        let select = input.select.or(p.input.select);
-        p.input = Input { select, ..input };
-        p.input_age = 0.0;
+        p.input.select = input.select.or(p.input.select);
     }
 
     pub fn step(&mut self, dt: f32) {
@@ -322,6 +319,8 @@ impl World {
     pub fn snapshot(&self, id: PlayerId, events: &[Event]) -> Option<Snapshot> {
         let own = self.players.iter().find(|p| p.id == id)?;
         Some(Snapshot {
+            match_number: self.match_number,
+            tick: 0, // The host knows.
             time_left: self.time_left,
             intermission: self.intermission,
             players: self
@@ -360,6 +359,8 @@ impl World {
                 sprint: own.sprint,
                 medpacks: own.medpacks,
                 healing: own.heal_left.map(|left| 1.0 - left / HEAL_TIME),
+                heard: 0, // The host knows.
+                heard_ago: own.input_age,
             },
             scene: self.scene(),
         })
@@ -640,73 +641,44 @@ impl World {
     fn walk(&mut self, i: usize, dt: f32) {
         let p = &mut self.players[i];
         p.yaw = crate::wrap_angle(p.input.yaw);
-        let walk = p.input.walk.clamp_length_max(1.0);
-        let moving = walk.length() > 0.1;
+        let input = Input {
+            jump: p.input.jump || p.jump_pressed,
+            ..p.input
+        };
+        let (id, slow) = (p.id, p.heal_left.is_some());
+        let mut body = Body {
+            pos: p.pos,
+            height: p.height,
+            rise: p.rise,
+            duck: p.duck,
+            sprint: p.sprint,
+            winded: p.winded,
+        };
+        let others = self.players.iter().filter(|o| o.alive() && o.id != id);
+        let outcome = body.step(&self.map, &input, slow, others.map(|o| o.pos), dt);
 
-        // Being able to duck in the air would be a way to dodge.
-        let down = p.input.duck && p.height <= self.map.ground(p.pos);
-        let change = dt / DUCK_TIME;
-        p.duck = (p.duck + if down { change } else { -change }).clamp(0.0, 1.0);
-        let creeping = p.duck > 0.5 || p.heal_left.is_some();
-
-        let sprinting =
-            p.input.sprint && !creeping && moving && walk.y > 0.0 && !p.winded && p.sprint > 0.0;
-        if sprinting {
-            p.sprint = (p.sprint - dt / SPRINT_DRAIN).max(0.0);
-            p.winded = p.sprint == 0.0;
-        } else {
-            p.sprint = (p.sprint + dt / SPRINT_REFILL).min(1.0);
-            p.winded &= p.sprint < 0.35;
-        }
-        let speed = WALK_SPEED
-            * if sprinting { SPRINT_FACTOR } else { 1.0 }
-            * if creeping { CREEP } else { 1.0 }
-            * self.map.floor_at(p.pos).speed_factor();
-        let step = (right(p.yaw) * walk.x + forward(p.yaw) * walk.y) * speed * dt;
-        let (pos, blocked) = self.map.slide(p.pos, step, p.height);
-        p.pos = pos;
+        let p = &mut self.players[i];
+        Body {
+            pos: p.pos,
+            height: p.height,
+            rise: p.rise,
+            duck: p.duck,
+            sprint: p.sprint,
+            winded: p.winded,
+        } = body;
         p.bump_cooldown = (p.bump_cooldown - dt).max(0.0);
-        if moving && blocked > 0.6 {
+        if outcome.blocked {
             if p.bump_cooldown == 0.0 {
-                self.events.push(Event::Bump { by: p.id });
+                self.events.push(Event::Bump { by: id });
             }
             // Only leaving the wall re-arms this, so leaning on it is quiet.
             p.bump_cooldown = 0.4;
         }
-
-        let (id, mut pos, height) = (p.id, p.pos, p.height);
-        for other in self.players.iter().filter(|o| o.alive() && o.id != id) {
-            let away = pos - other.pos;
-            let gap = away.length();
-            if gap < PLAYER_RADIUS * 2.0 && gap > 1e-4 {
-                pos = self
-                    .map
-                    .slide(pos, away / gap * (PLAYER_RADIUS * 2.0 - gap), height)
-                    .0;
-            }
+        if outcome.jumped {
+            self.events.push(Event::Jumped { by: id });
         }
-        self.players[i].pos = pos;
-        self.jump(i, dt);
-    }
-
-    fn jump(&mut self, i: usize, dt: f32) {
-        let p = &mut self.players[i];
-        let ground = self.map.ground(p.pos);
-        let wanted = (p.jump_pressed || p.input.jump) && !p.input.duck && p.duck < 0.5;
-        if p.height <= ground && p.rise <= 0.0 && wanted {
-            p.rise = JUMP_SPEED;
-            self.events.push(Event::Jumped { by: p.id });
-        } else if p.height <= ground && p.rise <= 0.0 {
-            // Up a crate that was all but cleared.
-            p.height = ground;
-            return;
-        }
-        p.height += p.rise * dt - GRAVITY * dt * dt / 2.0;
-        p.rise -= GRAVITY * dt;
-        if p.height <= ground && p.rise <= 0.0 {
-            p.height = ground;
-            p.rise = 0.0;
-            self.events.push(Event::Landed { by: p.id });
+        if outcome.landed {
+            self.events.push(Event::Landed { by: id });
         }
     }
 
@@ -1006,6 +978,16 @@ pub fn eye(pos: Vec2) -> glam::Vec3 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::PLAYER_RADIUS;
+    use crate::walk::{CREEP, SPRINT_DRAIN, WALK_SPEED};
+
+    impl World {
+        /// For players whose messages all arrive.
+        fn hold_input(&mut self, id: PlayerId, input: Input) {
+            let fired = self.players.iter().any(|p| p.id == id && p.input.fire);
+            self.set_input(id, input, input.fire && !fired);
+        }
+    }
     use crate::map::tile_center;
     use glam::IVec2;
 
@@ -1027,7 +1009,7 @@ mod tests {
         let (a, b) = (w.join("a", [1; 14]), w.join("b", [2; 14]));
         w.players[0].pos = tile_center(IVec2::new(1, 1));
         w.players[1].pos = tile_center(IVec2::new(5, 1));
-        w.set_input(
+        w.hold_input(
             a,
             Input {
                 yaw: crate::yaw_towards(Vec2::X),
@@ -1050,7 +1032,7 @@ mod tests {
     /// Steps the world while a client keeps sending the same input.
     fn hold(w: &mut World, id: PlayerId, input: Input, seconds: f32) {
         for _ in 0..(seconds / DT).ceil() as usize {
-            w.set_input(id, input);
+            w.hold_input(id, input);
             w.step(DT);
         }
     }
@@ -1064,7 +1046,7 @@ mod tests {
     #[test]
     fn a_shot_hurts_whoever_is_in_front() {
         let (mut w, a, b) = duel();
-        w.set_input(a, fire(crate::yaw_towards(Vec2::X)));
+        w.hold_input(a, fire(crate::yaw_towards(Vec2::X)));
         w.step(DT);
         assert_eq!(
             w.players[1].health,
@@ -1080,7 +1062,7 @@ mod tests {
     #[test]
     fn a_shot_the_other_way_hurts_nobody() {
         let (mut w, a, _) = duel();
-        w.set_input(a, fire(crate::yaw_towards(Vec2::Y)));
+        w.hold_input(a, fire(crate::yaw_towards(Vec2::Y)));
         w.step(DT);
         assert_eq!(w.players[1].health, MAX_HEALTH);
     }
@@ -1089,7 +1071,7 @@ mod tests {
     fn holding_the_trigger_of_a_pistol_fires_once() {
         let (mut w, a, _) = duel();
         for _ in 0..60 {
-            w.set_input(a, fire(0.0));
+            w.hold_input(a, fire(0.0));
             w.step(DT);
         }
         assert_eq!(w.players[0].slots[Weapon::Pistol.index()].loaded, 11);
@@ -1098,8 +1080,8 @@ mod tests {
     #[test]
     fn a_click_between_two_steps_is_not_lost() {
         let (mut w, a, _) = duel();
-        w.set_input(a, fire(0.0));
-        w.set_input(a, Input::default());
+        w.hold_input(a, fire(0.0));
+        w.hold_input(a, Input::default());
         w.step(DT);
         assert_eq!(w.players[0].slots[Weapon::Pistol.index()].loaded, 11);
     }
@@ -1107,14 +1089,14 @@ mod tests {
     #[test]
     fn a_weapon_choice_between_two_steps_is_not_lost() {
         let (mut w, a, _) = duel();
-        w.set_input(
+        w.hold_input(
             a,
             Input {
                 select: Some(Weapon::Knife),
                 ..Input::default()
             },
         );
-        w.set_input(a, Input::default());
+        w.hold_input(a, Input::default());
         w.step(DT);
         assert_eq!(w.players[0].weapon, Weapon::Knife);
     }
@@ -1122,9 +1104,9 @@ mod tests {
     #[test]
     fn reloading_moves_rounds_from_the_reserve() {
         let (mut w, a, _) = duel();
-        w.set_input(a, fire(0.0));
+        w.hold_input(a, fire(0.0));
         w.step(DT);
-        w.set_input(
+        w.hold_input(
             a,
             Input {
                 reload: true,
@@ -1132,7 +1114,7 @@ mod tests {
             },
         );
         w.step(DT);
-        w.set_input(a, Input::default());
+        w.hold_input(a, Input::default());
         run(&mut w, 1.5);
         let slot = w.players[0].slots[Weapon::Pistol.index()];
         assert_eq!((slot.loaded, slot.reserve), (12, 35));
@@ -1146,7 +1128,7 @@ mod tests {
             loaded: 0,
             reserve: 0,
         };
-        w.set_input(a, fire(0.0));
+        w.hold_input(a, fire(0.0));
         w.step(DT);
         assert!(w.take_events().contains(&Event::DryFire { by: a }));
     }
@@ -1156,7 +1138,7 @@ mod tests {
         let (mut w, a, _) = duel();
         w.players[0].weapon = Weapon::Knife;
         let east = crate::yaw_towards(Vec2::X);
-        w.set_input(a, fire(east));
+        w.hold_input(a, fire(east));
         w.step(DT);
         assert_eq!(w.players[1].health, MAX_HEALTH);
         w.players[1].pos = w.players[0].pos + Vec2::X;
@@ -1182,7 +1164,7 @@ mod tests {
     fn dying_scores_and_respawns() {
         let (mut w, a, b) = duel();
         w.players[1].health = 1.0;
-        w.set_input(a, fire(crate::yaw_towards(Vec2::X)));
+        w.hold_input(a, fire(crate::yaw_towards(Vec2::X)));
         w.step(DT);
         assert_eq!((w.players[0].kills, w.players[1].deaths), (1, 1));
         assert!(w.snapshot(b, &[]).unwrap().own.respawn.is_some());
@@ -1235,7 +1217,7 @@ mod tests {
         hold(&mut w, a, heal, 0.1);
         assert_eq!(w.players[0].heal_left, None, "nothing to heal");
         w.players[0].health = 20.0;
-        w.set_input(a, heal);
+        w.hold_input(a, heal);
         w.step(DT);
         hold(&mut w, a, fire(yaw), HEAL_TIME - 0.2);
         assert_eq!(w.players[0].health, 20.0);
@@ -1252,7 +1234,7 @@ mod tests {
     fn being_hit_interrupts_healing_but_keeps_the_pack() {
         let (mut w, a, _) = duel();
         w.players[0].health = 60.0;
-        w.set_input(
+        w.hold_input(
             a,
             Input {
                 heal: true,
@@ -1293,8 +1275,8 @@ mod tests {
         assert_eq!(to.duck, 1.0);
         assert!(!on_target(&w.map, &from, east, &to, Weapon::Pistol));
         assert!(!w.map.sees(&to, &from), "cover works both ways");
-        w.set_input(a, fire(east));
-        w.set_input(b, duck);
+        w.hold_input(a, fire(east));
+        w.hold_input(b, duck);
         w.step(DT);
         assert_eq!(w.players[1].health, MAX_HEALTH);
         // Out in the open, ducking hides nobody.
@@ -1406,7 +1388,7 @@ mod tests {
     fn a_silent_client_stops_walking_but_keeps_its_heading() {
         let (mut w, a, _) = duel();
         let yaw = crate::yaw_towards(Vec2::X);
-        w.set_input(
+        w.hold_input(
             a,
             Input {
                 walk: Vec2::Y,
@@ -1429,9 +1411,9 @@ mod tests {
             jump: true,
             ..Input::default()
         };
-        w.set_input(a, jump);
+        w.hold_input(a, jump);
         // The key is released before the next step, and still counts.
-        w.set_input(a, Input::default());
+        w.hold_input(a, Input::default());
         let mut highest: f32 = 0.0;
         for _ in 0..(1.0 / DT) as usize {
             w.step(DT);
@@ -1477,7 +1459,7 @@ mod tests {
                         jump,
                         ..Input::default()
                     };
-                    w.set_input(id, input);
+                    w.hold_input(id, input);
                     w.step(DT);
                     let p = &w.players[0];
                     on_top |= p.pos.distance(center(x)) < 0.9;
@@ -1493,14 +1475,14 @@ mod tests {
     #[test]
     fn broken_numbers_from_a_client_are_ignored() {
         let (mut w, a, _) = duel();
-        w.set_input(
+        w.hold_input(
             a,
             Input {
                 yaw: f32::NAN,
                 ..Input::default()
             },
         );
-        w.set_input(
+        w.hold_input(
             a,
             Input {
                 walk: Vec2::splat(f32::INFINITY),
@@ -1515,7 +1497,7 @@ mod tests {
     fn walking_faster_than_allowed_is_clamped() {
         let (mut w, a, _) = duel();
         let before = w.players[0].pos;
-        w.set_input(
+        w.hold_input(
             a,
             Input {
                 walk: Vec2::new(50.0, 0.0),

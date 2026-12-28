@@ -34,6 +34,8 @@ contain spoilers. The missions themselves are data, in
 
 Fight your friends or take on bots in Warehouse, Garden and Rooftops.
 The entire match runs in the host's browser. There is no game server.
+If it feels slow, "Delay and frame rate" in the settings tells whether the
+connection or the computer is to blame.
 
 ## Phones and tablets
 

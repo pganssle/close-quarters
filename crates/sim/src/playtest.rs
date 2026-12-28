@@ -12,6 +12,8 @@ pub struct Player {
     pub me: PlayerId,
     pub now: Snapshot,
     pub events: Vec<Event>,
+    number: u32,
+    fired: bool,
 }
 
 impl Player {
@@ -25,11 +27,11 @@ impl Player {
         };
         host.receive(0, &protocol::encode(&join));
         let mut messages = host.advance(0.1).into_iter();
-        let mut next = || protocol::decode(&messages.next().unwrap().1).unwrap();
+        let mut next = || protocol::decode(&messages.next().unwrap().bytes).unwrap();
         let ServerMsg::Welcome { you } = next() else {
             panic!("not welcomed")
         };
-        let ServerMsg::MatchStarted { map } = next() else {
+        let ServerMsg::MatchStarted { map, .. } = next() else {
             panic!("no map")
         };
         let ServerMsg::Snapshot(now) = next() else {
@@ -41,6 +43,8 @@ impl Player {
             me: you,
             events: now.events.clone(),
             now,
+            number: 0,
+            fired: false,
         }
     }
 
@@ -49,10 +53,16 @@ impl Player {
     }
 
     pub fn act(&mut self, input: Input) {
-        self.host
-            .receive(0, &protocol::encode(&ClientMsg::Input(input)));
-        for (_, bytes) in self.host.advance(1.0 / 30.0) {
-            if let ServerMsg::Snapshot(now) = protocol::decode(&bytes).unwrap() {
+        self.number += 1;
+        let message = ClientMsg::Input {
+            number: self.number,
+            input,
+            clicked: input.fire && !self.fired,
+        };
+        self.fired = input.fire;
+        self.host.receive(0, &protocol::encode(&message));
+        for parcel in self.host.advance(1.0 / 30.0) {
+            if let ServerMsg::Snapshot(now) = protocol::decode(&parcel.bytes).unwrap() {
                 self.events.extend(now.events.iter().cloned());
                 self.now = now;
             }

@@ -624,7 +624,7 @@ impl World {
             let Some((noise, p)) = part.noise.zip(p.filter(|p| p.alive())) else {
                 continue;
             };
-            role.walked += p.input.walk.y * super::WALK_SPEED * dt;
+            role.walked += p.input.walk.y * crate::walk::WALK_SPEED * dt;
             if role.walked > NOISE_INTERVAL {
                 role.walked = 0.0;
                 self.events.push(Event::Sound {

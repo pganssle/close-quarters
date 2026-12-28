@@ -7,6 +7,7 @@ use crate::{
 };
 use bevy::prelude::*;
 use face::{Look, Mood, RANDOM, Situation, Stimulus, Threat};
+use sim::predict::Predictor;
 use sim::{
     ClientMsg, Event, Input, Map, PlayerId, PlayerView, ServerMsg, Snapshot, Stand, Weapon,
     bearing,
@@ -56,6 +57,14 @@ pub struct Game {
     pub far_flash: (Vec2, f32),
     /// Presses not sent yet.
     pending: Input,
+    /// What the host was last told, and the number of that message.
+    told: Input,
+    told_number: u32,
+    /// The match that the host is running, once it has said so.
+    match_number: Option<u32>,
+    predictor: Predictor,
+    /// Seconds per frame, smoothed.
+    frame_time: f32,
     since_send: f32,
     since_hud: f32,
     /// Distance each player has walked since their last footstep.
@@ -92,6 +101,11 @@ impl Default for Game {
             flash: 0.0,
             far_flash: (Vec2::ZERO, 0.0),
             pending: Input::default(),
+            told: Input::default(),
+            told_number: 0,
+            match_number: None,
+            predictor: Predictor::default(),
+            frame_time: 1.0 / 60.0,
             since_send: 0.0,
             since_hud: 0.0,
             strides: Vec::new(),
@@ -186,6 +200,48 @@ impl Game {
     }
 
     /// Whether Vale no longer needs the player.
+    /// Whether the avatar goes where the player says. If not, only the host
+    /// knows where it is.
+    fn in_step(&self) -> bool {
+        let Some((snapshot, own)) = self.snapshot.as_ref().zip(self.own_view()) else {
+            return false;
+        };
+        own.alive()
+            && !snapshot.intermission
+            && snapshot.own.respawn.is_none()
+            && !self.asleep
+            && !self.released()
+    }
+
+    /// Learns from the host where the avatar really is.
+    fn compare_notes(&mut self) {
+        if !self.in_step() {
+            return self.predictor.stop();
+        }
+        let Some((snapshot, own)) = self.snapshot.as_ref().zip(self.own_view()) else {
+            return;
+        };
+        let truth = own.body(&snapshot.own);
+        self.predictor
+            .check(&self.map, truth, &snapshot.own, self.pos);
+    }
+
+    /// Moves the avatar the way the host will, without waiting for it.
+    fn predict(&mut self, dt: f32) {
+        if !self.in_step() {
+            self.predictor.stop();
+        }
+        let snapshot = self.snapshot.as_ref();
+        let slow = snapshot.is_some_and(|s| s.own.healing.is_some());
+        let others: Vec<Vec2> = self
+            .opponents()
+            .filter(|p| p.alive())
+            .map(|p| p.pos)
+            .collect();
+        self.predictor
+            .advance(&self.map, &self.told, slow, &others, dt);
+    }
+
     pub fn released(&self) -> bool {
         self.scene().is_some_and(|scene| scene.released)
     }
@@ -566,6 +622,7 @@ impl Game {
                     self.mood.react(Stimulus::Spawned);
                     if let Some(pos) = self.position_of(me) {
                         self.pos = pos;
+                        self.predictor.stop();
                     }
                 }
             }
@@ -659,22 +716,31 @@ pub fn receive(
     time: Res<Time>,
     mut others: Query<&mut crate::others::Other>,
 ) {
+    let game = &mut *game;
+    game.predict(time.delta_secs());
     if let Some(name) = shell::take_join() {
         // Forget the previous connection's match, if there was one.
         game.snapshot = None;
+        game.match_number = None;
+        game.predictor = Predictor::default();
+        game.told_number = 0;
+        game.told = Input::default();
         game.strides.clear();
         let join = ClientMsg::Join {
             version: protocol::VERSION,
             name,
             look: chosen_look().to_bytes(),
         };
-        shell::send(&protocol::encode(&join));
+        shell::send(&protocol::encode(&join), true);
     }
     while let Some(bytes) = shell::receive() {
         match protocol::decode::<ServerMsg>(&bytes) {
             Ok(ServerMsg::Welcome { you }) => game.me = you,
             Ok(ServerMsg::Refused(reason)) => shell::refused(&reason),
-            Ok(ServerMsg::MatchStarted { map }) => {
+            Ok(ServerMsg::MatchStarted { map, number }) => {
+                game.match_number = Some(number);
+                game.snapshot = None;
+                game.predictor.stop();
                 game.map = Map::load(map);
                 game.map_version += 1;
                 game.strides.clear();
@@ -683,18 +749,27 @@ pub fn receive(
                 game.asleep = game.in_tutorial();
                 game.stirred = 0.0;
             }
+            // One of the next match can arrive before the news that it began.
+            Ok(ServerMsg::Snapshot(s)) if Some(s.match_number) != game.match_number => {}
             Ok(ServerMsg::Snapshot(mut snapshot)) => {
+                let late = game
+                    .snapshot
+                    .as_ref()
+                    .is_some_and(|s| s.tick >= snapshot.tick);
                 let events = std::mem::take(&mut snapshot.events);
-                // What is already open on arrival did not just open.
-                let quietly = game.snapshot.is_none()
-                    || events.iter().any(|e| matches!(e, Event::Spawned { .. }));
-                let gates = std::mem::take(&mut snapshot.gates);
-                let clock = snapshot.scene.as_ref().map_or(0.0, |scene| scene.clock);
-                if (game.map.time - clock).abs() > 0.15 {
-                    game.map.time = clock;
+                if !late {
+                    // What is already open on arrival did not just open.
+                    let quietly = game.snapshot.is_none()
+                        || events.iter().any(|e| matches!(e, Event::Spawned { .. }));
+                    let gates = std::mem::take(&mut snapshot.gates);
+                    let clock = snapshot.scene.as_ref().map_or(0.0, |scene| scene.clock);
+                    if (game.map.time - clock).abs() > 0.15 {
+                        game.map.time = clock;
+                    }
+                    game.snapshot = Some(snapshot);
+                    game.move_gates(&gates, quietly);
+                    game.compare_notes();
                 }
-                game.snapshot = Some(snapshot);
-                game.move_gates(&gates, quietly);
                 for event in &events {
                     game.handle(event);
                     for mut other in &mut others {
@@ -730,7 +805,11 @@ pub fn receive(
     {
         let before = game.pos;
         // Snapshots arrive at half the frame rate or less; glide between them.
-        game.pos = before.lerp(target, 1.0 - (-dt / 0.05).exp());
+        let (target, height, blend) = match game.predictor.body() {
+            Some(body) => (body.pos, body.height - body.duck * sim::DUCK_DEPTH, 1.0),
+            None => (target, height, 1.0 - (-dt / 0.05).exp()),
+        };
+        game.pos = before.lerp(target, blend);
         let low = game.height;
         game.height = low + (height - low) * (1.0 - (-dt / 0.05).exp());
         if dt > 0.0 {
@@ -845,7 +924,24 @@ pub fn send(mut game: ResMut<Game>, time: Res<Time>) {
     }
     game.since_send = 0.0;
     game.pending = Input::default();
-    shell::send(&protocol::encode(&ClientMsg::Input(input)));
+    let told = game.told;
+    let clicked = input.fire && !told.fire;
+    // Holding something is repeated all the time. A press is not.
+    let vital = input.fire != told.fire
+        || (input.jump && !told.jump)
+        || input.reload
+        || input.heal
+        || input.select.is_some();
+    game.told = input;
+    game.told_number += 1;
+    let number = game.told_number;
+    game.predictor.sent(number);
+    let message = ClientMsg::Input {
+        number,
+        input,
+        clicked,
+    };
+    shell::send(&protocol::encode(&message), vital);
 }
 
 /// Updates the heads-up display.
@@ -855,6 +951,8 @@ pub fn report(mut game: ResMut<Game>, time: Res<Time>, mut frames: Local<u32>) {
         shell::ready();
     }
     game.since_hud += time.delta_secs();
+    let dt = time.delta_secs();
+    game.frame_time += (dt - game.frame_time) * 0.05;
     if game.since_hud < HUD_INTERVAL {
         return;
     }
@@ -921,5 +1019,7 @@ pub fn report(mut game: ResMut<Game>, time: Res<Time>, mut frames: Local<u32>) {
         ("radio", game.scene().is_none_or(|s| s.radio).into()),
         ("weapons", weapons.into()),
         ("players", players.into()),
+        ("delay", option(game.predictor.delay())),
+        ("frameTime", game.frame_time.into()),
     ]));
 }

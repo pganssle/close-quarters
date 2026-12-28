@@ -10,7 +10,7 @@ pub type Look = [u8; 14];
 
 /// Bumped whenever a message changes shape, so that two browsers holding
 /// different versions of the page find out instead of misreading bytes.
-pub const VERSION: u16 = 7;
+pub const VERSION: u16 = 8;
 
 pub const MAX_NAME_CHARS: usize = 16;
 
@@ -38,7 +38,15 @@ pub enum ClientMsg {
         name: String,
         look: Look,
     },
-    Input(Input),
+    /// What the player holds. These may get lost, or overtake each other.
+    Input {
+        /// Goes up with every message.
+        number: u32,
+        input: Input,
+        /// Whether the trigger was pulled just now. Such a message has to
+        /// arrive, like all that contain a press.
+        clicked: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -55,6 +63,8 @@ pub enum ServerMsg {
     /// A match has started. Also sent straight after `Welcome`.
     MatchStarted {
         map: usize,
+        /// Counts the matches that this host has run.
+        number: u32,
     },
     Snapshot(Snapshot),
 }
@@ -63,6 +73,10 @@ pub enum ServerMsg {
 /// dozen players on a LAN, deltas would only add ways to get out of sync.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Snapshot {
+    /// The match that this is about.
+    pub match_number: u32,
+    /// Goes up with every snapshot. They may overtake each other.
+    pub tick: u32,
     /// Seconds until the match (or the intermission) ends.
     pub time_left: f32,
     pub intermission: bool,
@@ -120,6 +134,9 @@ pub struct Own {
     pub medpacks: u8,
     /// Progress of using a med pack, 0..1.
     pub healing: Option<f32>,
+    /// The number of the last input that arrived, and how long ago in seconds.
+    pub heard: u32,
+    pub heard_ago: f32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -145,6 +162,18 @@ pub struct PlayerView {
 impl PlayerView {
     pub fn alive(&self) -> bool {
         self.health > 0.0
+    }
+
+    /// How the player it belongs to moves on from here.
+    pub fn body(&self, own: &Own) -> crate::walk::Body {
+        crate::walk::Body {
+            pos: self.pos,
+            height: self.height,
+            rise: 0.0,
+            duck: self.duck,
+            sprint: own.sprint,
+            winded: false,
+        }
     }
 
     pub fn stand(&self) -> crate::Stand {
@@ -260,17 +289,21 @@ mod tests {
 
     #[test]
     fn messages_round_trip() {
-        let msg = ClientMsg::Input(Input {
-            walk: Vec2::new(-1.0, 0.5),
-            yaw: 1.25,
-            sprint: true,
-            fire: false,
-            reload: true,
-            jump: true,
-            duck: true,
-            heal: false,
-            select: Some(Weapon::Rifle),
-        });
+        let msg = ClientMsg::Input {
+            number: 4,
+            clicked: true,
+            input: Input {
+                walk: Vec2::new(-1.0, 0.5),
+                yaw: 1.25,
+                sprint: true,
+                fire: false,
+                reload: true,
+                jump: true,
+                duck: true,
+                heal: false,
+                select: Some(Weapon::Rifle),
+            },
+        };
         assert_eq!(decode::<ClientMsg>(&encode(&msg)).unwrap(), msg);
     }
 

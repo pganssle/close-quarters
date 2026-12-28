@@ -42,16 +42,16 @@ impl Host {
         self.0.disconnect(connection);
     }
 
-    /// Lets time pass. Returns messages as `[connection, bytes]` pairs. They
+    /// Lets time pass. Returns messages as `[connection, bytes, vital]`. They
     /// are not delivered from here, because a delivery may call back into the
     /// host while it is still borrowed.
     pub fn advance(&mut self, seconds: f32) -> js_sys::Array {
         self.0
             .advance(seconds)
             .into_iter()
-            .map(|(connection, bytes)| {
-                let bytes = js_sys::Uint8Array::from(bytes.as_slice());
-                js_sys::Array::of2(&connection.into(), &bytes)
+            .map(|parcel| {
+                let bytes = js_sys::Uint8Array::from(parcel.bytes.as_slice());
+                js_sys::Array::of3(&parcel.to.into(), &bytes, &parcel.vital.into())
             })
             .collect()
     }

@@ -43,7 +43,8 @@ extern "C" {
     #[wasm_bindgen(js_namespace = shell)]
     pub fn designing() -> bool;
     #[wasm_bindgen(js_namespace = shell)]
-    pub fn send(bytes: &[u8]);
+    /// `vital` messages arrive, and in order. The others may not.
+    pub fn send(bytes: &[u8], vital: bool);
     /// The oldest unread message from the host.
     #[wasm_bindgen(js_namespace = shell)]
     pub fn receive() -> Option<Vec<u8>>;

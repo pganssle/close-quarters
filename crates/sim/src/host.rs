@@ -19,10 +19,27 @@ const MAX_CATCH_UP: f32 = 0.25;
 /// Names a connection. Chosen by the caller.
 pub type Connection = u32;
 
+/// Someone who plays through a connection.
+struct Seat {
+    connection: Connection,
+    player: PlayerId,
+    /// The number of the newest input that arrived.
+    heard: u32,
+}
+
+/// A message to deliver.
+pub struct Parcel {
+    pub to: Connection,
+    pub bytes: Vec<u8>,
+    /// Whether it has to arrive, and in order. The others are out of date
+    /// before they could be sent again.
+    pub vital: bool,
+}
+
 pub struct Host {
     world: World,
-    players: Vec<(Connection, PlayerId)>,
-    outbox: Vec<(Connection, Vec<u8>)>,
+    seats: Vec<Seat>,
+    outbox: Vec<Parcel>,
     behind: f32,
     ticks: u32,
     match_number: u32,
@@ -34,7 +51,7 @@ impl Host {
         Self {
             match_number: world.match_number(),
             world,
-            players: Vec::new(),
+            seats: Vec::new(),
             outbox: Vec::new(),
             behind: 0.0,
             ticks: 0,
@@ -63,13 +80,23 @@ impl Host {
 
     /// Handles a message from a connection. Nonsense is ignored.
     pub fn receive(&mut self, from: Connection, bytes: &[u8]) {
-        let player = self
-            .players
-            .iter()
-            .find(|(c, _)| *c == from)
-            .map(|(_, id)| *id);
-        match (decode::<ClientMsg>(bytes), player) {
-            (Ok(ClientMsg::Input(input)), Some(id)) => self.world.set_input(id, input),
+        let seat = self.seats.iter_mut().find(|s| s.connection == from);
+        match (decode::<ClientMsg>(bytes), seat) {
+            (
+                Ok(ClientMsg::Input {
+                    number,
+                    input,
+                    clicked,
+                }),
+                Some(seat),
+            ) => {
+                if number > seat.heard {
+                    seat.heard = number;
+                    self.world.set_input(seat.player, input, clicked);
+                } else {
+                    self.world.press_buttons(seat.player, input, clicked);
+                }
+            }
             (
                 Ok(ClientMsg::Join {
                     version,
@@ -79,12 +106,17 @@ impl Host {
                 None,
             ) if version == protocol::VERSION => {
                 let you = self.world.join(&name, look);
-                self.players.push((from, you));
+                self.seats.push(Seat {
+                    connection: from,
+                    player: you,
+                    heard: 0,
+                });
                 self.send(from, &ServerMsg::Welcome { you });
                 self.send(
                     from,
                     &ServerMsg::MatchStarted {
                         map: self.world.map_index(),
+                        number: self.world.match_number(),
                     },
                 );
             }
@@ -98,13 +130,13 @@ impl Host {
     }
 
     pub fn disconnect(&mut self, connection: Connection) {
-        if let Some(i) = self.players.iter().position(|(c, _)| *c == connection) {
-            self.world.leave(self.players.swap_remove(i).1);
+        if let Some(i) = self.seats.iter().position(|s| s.connection == connection) {
+            self.world.leave(self.seats.swap_remove(i).player);
         }
     }
 
     /// Lets `seconds` pass and returns the messages to deliver.
-    pub fn advance(&mut self, seconds: f32) -> Vec<(Connection, Vec<u8>)> {
+    pub fn advance(&mut self, seconds: f32) -> Vec<Parcel> {
         self.behind = (self.behind + seconds.max(0.0)).min(MAX_CATCH_UP);
         while self.behind >= TICK {
             self.behind -= TICK;
@@ -115,7 +147,7 @@ impl Host {
 
     fn tick(&mut self) {
         self.world.step(TICK);
-        let connections: Vec<Connection> = self.players.iter().map(|(c, _)| *c).collect();
+        let connections: Vec<Connection> = self.seats.iter().map(|s| s.connection).collect();
         if self.world.match_number() != self.match_number {
             self.match_number = self.world.match_number();
             for connection in connections {
@@ -123,6 +155,7 @@ impl Host {
                     connection,
                     &ServerMsg::MatchStarted {
                         map: self.world.map_index(),
+                        number: self.world.match_number(),
                     },
                 );
             }
@@ -130,17 +163,27 @@ impl Host {
         self.ticks = self.ticks.wrapping_add(1);
         if self.ticks.is_multiple_of(TICKS_PER_SNAPSHOT) {
             let events = self.world.take_events();
-            for (connection, id) in &self.players {
-                if let Some(snapshot) = self.world.snapshot(*id, &events) {
-                    self.outbox
-                        .push((*connection, encode(&ServerMsg::Snapshot(snapshot))));
+            for seat in &self.seats {
+                if let Some(mut snapshot) = self.world.snapshot(seat.player, &events) {
+                    snapshot.tick = self.ticks;
+                    snapshot.own.heard = seat.heard;
+                    self.outbox.push(Parcel {
+                        to: seat.connection,
+                        bytes: encode(&ServerMsg::Snapshot(snapshot)),
+                        // What happened is told only once.
+                        vital: !events.is_empty(),
+                    });
                 }
             }
         }
     }
 
     fn send(&mut self, to: Connection, message: &ServerMsg) {
-        self.outbox.push((to, encode(message)));
+        self.outbox.push(Parcel {
+            to,
+            bytes: encode(message),
+            vital: true,
+        });
     }
 }
 
@@ -171,12 +214,57 @@ mod tests {
         );
     }
 
+    fn input(number: u32, input: Input, clicked: bool) -> Vec<u8> {
+        encode(&ClientMsg::Input {
+            number,
+            input,
+            clicked,
+        })
+    }
+
+    #[test]
+    fn late_messages_only_count_for_what_was_pressed() {
+        let mut host = host(0, 60.0);
+        join(&mut host, 0, "Ann");
+        let yaw = latest(&mut host, 0.1, 0).players[0].yaw;
+        let still = Input {
+            yaw,
+            ..Input::default()
+        };
+        let walk = Input {
+            walk: Vec2::Y,
+            fire: true,
+            ..still
+        };
+        host.receive(0, &input(2, still, false));
+        host.receive(0, &input(1, walk, true));
+        let before = latest(&mut host, 0.1, 0);
+        let after = latest(&mut host, 0.3, 0);
+        assert_eq!(before.players[0].pos, after.players[0].pos);
+        assert_eq!(after.own.heard, 2);
+        assert_eq!(after.own.slots[after.players[0].weapon.index()].loaded, 11);
+    }
+
+    #[test]
+    fn snapshots_are_vital_only_if_something_happened() {
+        let mut host = host(0, 60.0);
+        join(&mut host, 0, "Ann");
+        host.advance(0.1);
+        assert!(host.advance(0.2).iter().all(|parcel| !parcel.vital));
+        let jump = Input {
+            jump: true,
+            ..Input::default()
+        };
+        host.receive(0, &input(1, jump, false));
+        assert!(host.advance(0.05).iter().any(|parcel| parcel.vital));
+    }
+
     fn messages(host: &mut Host, seconds: f32, to: Connection) -> Vec<ServerMsg> {
         let steps = (seconds / 0.05).ceil() as usize;
         (0..steps)
             .flat_map(|_| host.advance(0.05))
-            .filter(|(connection, _)| *connection == to)
-            .map(|(_, bytes)| decode(&bytes).unwrap())
+            .filter(|parcel| parcel.to == to)
+            .map(|parcel| decode(&parcel.bytes).unwrap())
             .collect()
     }
 
@@ -199,7 +287,7 @@ mod tests {
         join(&mut host, 7, "Ann");
         let first = messages(&mut host, 0.1, 7);
         assert!(matches!(first[0], ServerMsg::Welcome { .. }));
-        assert_eq!(first[1], ServerMsg::MatchStarted { map: 1 });
+        assert_eq!(first[1], ServerMsg::MatchStarted { map: 1, number: 0 });
         assert!(matches!(first[2], ServerMsg::Snapshot(_)));
     }
 
@@ -217,7 +305,7 @@ mod tests {
             yaw: before.players[0].yaw,
             ..Input::default()
         };
-        host.receive(0, &encode(&ClientMsg::Input(walk)));
+        host.receive(0, &input(1, walk, false));
         let after = latest(&mut host, 0.4, 1);
         assert!(after.players[0].pos.distance(before.players[0].pos) > 1.0);
 
@@ -230,7 +318,7 @@ mod tests {
         let mut host = host(2, 0.5);
         join(&mut host, 4, "Ann");
         let heard = messages(&mut host, 11.0, 4);
-        assert!(heard.contains(&ServerMsg::MatchStarted { map: 2 }));
+        assert!(heard.contains(&ServerMsg::MatchStarted { map: 2, number: 1 }));
     }
 
     #[test]
@@ -253,7 +341,7 @@ mod tests {
     fn nonsense_and_input_before_joining_are_ignored() {
         let mut host = host(2, 60.0);
         host.receive(1, &[0xff; 100]);
-        host.receive(1, &encode(&ClientMsg::Input(Input::default())));
+        host.receive(1, &input(1, Input::default(), false));
         host.disconnect(1);
         assert!(messages(&mut host, 0.1, 1).is_empty());
     }

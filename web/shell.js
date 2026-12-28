@@ -64,7 +64,7 @@ window.shell = (() => {
   $("sensitivity").value = saved.get("sensitivity", 1);
   $("sensitivity").addEventListener("input", (e) => saved.set("sensitivity", e.target.value));
   const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
-  for (const [key, standard] of [["captions", true], ["headphones", true], ["interference", !calm]]) {
+  for (const [key, standard] of [["captions", true], ["headphones", true], ["interference", !calm], ["connection", false]]) {
     const box = $(`${key}-on`);
     box.checked = saved.get(key, String(standard)) === "true";
     box.addEventListener("change", () => saved.set(key, String(box.checked)));
@@ -720,9 +720,9 @@ window.shell = (() => {
           last = now;
           return;
         }
-        for (const [to, bytes] of match.advance((now - last) / 1000)) {
+        for (const [to, bytes, vital] of match.advance((now - last) / 1000)) {
           if (to === SELF) deliver(bytes);
-          else hosting?.send(to, bytes);
+          else hosting?.send(to, bytes, vital);
         }
         last = now;
       };
@@ -774,7 +774,7 @@ window.shell = (() => {
         running = null;
         old?.stop();
       },
-      send: (bytes) => link?.send(bytes),
+      send: (bytes, vital) => link?.send(bytes, vital),
       receive: () => inbox.shift(),
       takeJoin() {
         if (!joinPending) return undefined;
@@ -846,8 +846,27 @@ window.shell = (() => {
     state.weapons.forEach((w, i) => {
       $("slots").children[i].className = `${w.owned ? "owned" : ""} ${w.held ? "held" : ""}`;
     });
+    showConnection(state);
     sound.heartbeat(state.respawn === null && !state.intermission ? state.health : 100);
     showScores();
+  }
+
+  /** For how many updates in a row the game has been slow. */
+  let [slowLink, slowPicture] = [0, 0];
+  /** Tells a slow connection from a slow computer. */
+  function showConnection({ delay, frameTime, tutorial, mission }) {
+    const LONG = 60; // Updates, about three seconds.
+    const away = !net.hosting() && !tutorial && mission === null;
+    slowLink = away && delay > 0.15 ? slowLink + 1 : 0;
+    slowPicture = frameTime > 1 / 24 ? slowPicture + 1 : 0;
+    const parts = [];
+    if (slowLink > LONG) parts.push("Slow connection");
+    if (slowPicture > LONG) parts.push("Slow graphics");
+    if (parts.length > 0 || $("connection-on").checked) {
+      if (away && delay !== null) parts.push(`${Math.round(delay * 1000)} ms`);
+      parts.push(`${Math.round(1 / frameTime)} fps`);
+    }
+    text("connection", tutorial ? "" : parts.join(" · "));
   }
 
   /** Shows a word under the objective, for a moment or until it is replaced. */
