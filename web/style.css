@@ -115,3 +115,12 @@ canvas { display: block; outline: none; }
 .swatches { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 5px; max-width: 220px; margin: 5px 0; }
 #menu .swatches button { width: 22px; height: 22px; margin: 0; padding: 0; border: 0; border-radius: 50%; }
 #menu .swatches button[aria-pressed=true] { outline: 2px solid var(--ink); outline-offset: 2px; }
+.code { display: flex; gap: 6px; }
+#menu .code input { flex: 1; min-width: 0; font-variant-numeric: tabular-nums; }
+#menu .code button { margin: 0; }
+#menu #code-status { margin: 4px 0; min-height: 1.4em; }
+#saved-looks > div { display: flex; gap: 4px; margin-top: 4px; }
+#menu #saved-looks button { margin: 0; }
+#saved-looks .use { flex: 1; display: flex; align-items: center; gap: 5px; }
+#saved-looks .use[aria-pressed=true] { outline: 2px solid var(--ink); outline-offset: -2px; }
+#saved-looks i { width: 14px; height: 14px; border-radius: 50%; }

@@ -26,7 +26,7 @@ cp web/index.html web/style.css web/icon.svg target/dist/
 # are joined into one, and the WebAssembly becomes compressed text.
 {
     echo '"use strict"; (() => {'
-    sed -E '/^import .* from "\.\/.*";$/d; s/^export //' web/link.js web/peers.js web/shell.js
+    sed -E '/^import .* from "\.\/.*";$/d; s/^export //' web/link.js web/avatar.js web/peers.js web/shell.js
     echo '})();'
 } > target/dist/page.js
 level=9

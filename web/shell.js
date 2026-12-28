@@ -1,6 +1,7 @@
 // Everything around the 3D view: menu, HUD, input, sound and connections.
 // crates/client/src/shell.rs lists what the game calls on `window.shell`.
 
+import { fromCode, toCode } from "./avatar.js";
 import { decode } from "./link.js";
 import { Hosting, Joining } from "./peers.js";
 
@@ -64,7 +65,74 @@ window.shell = (() => {
   const designer = (() => {
     /** Per choice, a function that shows the option that is currently chosen. */
     let rows = [];
-    const refresh = () => rows.forEach((show, i) => show(look[i]));
+    let choices = [];
+    const code = $("avatar-code");
+    const say = (message) => ($("code-status").textContent = message);
+    function refresh() {
+      rows.forEach((show, i) => show(look[i]));
+      code.value = toCode(look);
+      say("");
+      listSaved();
+    }
+    function wear(text) {
+      const wanted = fromCode(text, choices.map((choice) => choice.options.length));
+      if (!wanted) return false;
+      look = wanted;
+      keepLook();
+      refresh();
+      return true;
+    }
+    const savedCodes = () => JSON.parse(saved.get("avatars", "[]"));
+    function listSaved() {
+      $("saved-looks").replaceChildren(...savedCodes().map((text) => {
+        const kept = fromCode(text, choices.map((choice) => choice.options.length));
+        const row = document.createElement("div");
+        const use = document.createElement("button");
+        use.type = "button";
+        use.className = "use";
+        use.setAttribute("aria-pressed", text === code.value);
+        // Skin, hair and clothes, to tell them apart.
+        choices.forEach(({ options }, i) => {
+          if (!kept || !String(options[0]).startsWith("#")) return;
+          const dot = document.createElement("i");
+          dot.style.background = options[kept[i]];
+          use.append(dot);
+        });
+        use.append(text);
+        use.addEventListener("click", () => wear(text) || say("That avatar is from another version."));
+        const forget = document.createElement("button");
+        forget.type = "button";
+        forget.textContent = "×";
+        forget.setAttribute("aria-label", `Delete ${text}`);
+        forget.addEventListener("click", () => {
+          saved.set("avatars", JSON.stringify(savedCodes().filter((other) => other !== text)));
+          listSaved();
+        });
+        row.append(use, forget);
+        return row;
+      }));
+    }
+    code.addEventListener("focus", () => code.select());
+    code.addEventListener("input", () => {
+      const complete = code.value.replace(/[\s-]/g, "").length >= 10;
+      if (!wear(code.value)) say(complete ? "That is not an avatar code." : "");
+    });
+    code.addEventListener("blur", refresh);
+    // Enter would start a game.
+    code.addEventListener("keydown", (event) => event.key === "Enter" && event.preventDefault());
+    $("copy-code").addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(code.value);
+        say("Copied.");
+      } catch {
+        code.focus();
+      }
+    });
+    $("save-look").addEventListener("click", () => {
+      saved.set("avatars", JSON.stringify([...new Set([...savedCodes(), code.value])]));
+      listSaved();
+      say("Saved.");
+    });
     function choose(i, option) {
       look = look.slice();
       look[i] = option;
@@ -105,7 +173,8 @@ window.shell = (() => {
     }
     function build() {
       let group = null;
-      rows = game.wardrobe().map((choice, i) => {
+      choices = game.wardrobe();
+      rows = choices.map((choice, i) => {
         if (choice.group !== group) {
           group = choice.group;
           const title = document.createElement("h3");
