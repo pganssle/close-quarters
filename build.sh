@@ -38,6 +38,18 @@ cp web/index.html web/icon.svg target/dist/
     sed -E '/^import .* from "\.\/.*";$/d; s/^export //' web/link.js web/avatar.js web/feed.js web/peers.js web/shell.js
     echo '})();'
 } > target/dist/page.js
+{
+    echo 'window.sounds = {'
+    for first in assets/sounds/*.1.mp3; do
+        name=$(basename "$first" .1.mp3)
+        printf '"%s": [' "$name"
+        for take in "assets/sounds/$name".*.mp3; do
+            printf '"%s",' "$(base64 --wrap=0 "$take")"
+        done
+        echo '],'
+    done
+    echo '};'
+} > target/dist/sounds.js
 level=9
 [[ $profile == wasm-dev ]] && level=1
 {

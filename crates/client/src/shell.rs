@@ -77,6 +77,9 @@ extern "C" {
     /// Plays a sound. `left` and `ahead` are metres from the avatar's ears.
     #[wasm_bindgen(js_namespace = shell)]
     pub fn sound(name: &str, left: f32, ahead: f32, volume: f32);
+    /// Plays a sound that comes out of a person.
+    #[wasm_bindgen(js_namespace = shell)]
+    pub fn voice(name: &str, woman: bool, left: f32, ahead: f32, volume: f32);
 
     /// Name of an expression to hold, for looking at the face while working
     /// on it. Set with `?pose=` in the address.

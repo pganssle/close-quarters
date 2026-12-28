@@ -87,6 +87,11 @@ pub struct Look {
 }
 
 impl Look {
+    /// Decides which recordings someone's voice comes from.
+    pub fn is_feminine(&self) -> bool {
+        self.sex >= 3
+    }
+
     /// In the order of the bytes.
     pub const CHOICES: [Choice; 14] = [
         choice(

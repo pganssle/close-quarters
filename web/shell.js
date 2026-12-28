@@ -59,7 +59,7 @@ window.shell = (() => {
   $("sensitivity").value = saved.get("sensitivity", 1);
   $("sensitivity").addEventListener("input", (e) => saved.set("sensitivity", e.target.value));
   const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
-  for (const [key, standard] of [["captions", true], ["interference", !calm]]) {
+  for (const [key, standard] of [["captions", true], ["headphones", true], ["interference", !calm]]) {
     const box = $(`${key}-on`);
     box.checked = saved.get(key, String(standard)) === "true";
     box.addEventListener("change", () => saved.set(key, String(box.checked)));
@@ -799,20 +799,26 @@ window.shell = (() => {
   }
 
   // --- Sound ------------------------------------------------------------
-  // All synthesised, so there are no files to load.
+  // Mostly recordings, which build.sh puts in sounds.js. Tones and small noises
+  // are synthesised.
 
   const sound = (() => {
     let context = null;
     let output = null;
     let noise = null;
+    let direct = null;
+    let clips = null;
+    /** Which take of each recording was played last. */
+    const takes = new Map();
     let nextBeat = 0;
     let echo = null;
+    let wet = null;
     let room = null;
     let air = [];
 
     /** Changes the echo and the background noise to those of a map. */
     function place(map) {
-      if (room === map || context?.state !== "running") return;
+      if (room === map || !clips || context?.state !== "running") return;
       room = map;
       const indoor = !["Garden", "Rooftops", "River gates"].includes(map);
       const seconds = indoor ? 1.5 : 0.9;
@@ -829,19 +835,16 @@ window.shell = (() => {
       }
       echo.buffer = tail;
       for (const node of air) node.stop();
-      const wind = new AudioBufferSourceNode(context, { buffer: noise, loop: true, playbackRate: 0.5 });
-      const filter = new BiquadFilterNode(context, { type: "lowpass", frequency: indoor ? 140 : 420, Q: 0.6 });
+      const [buffer] = clips[indoor ? "room-loop" : "wind-loop"];
+      // The recording has a quarter of a second to spare on both sides.
+      const loop = { loop: true, loopStart: 0.25, loopEnd: buffer.duration - 0.25 };
+      const bed = new AudioBufferSourceNode(context, { buffer, ...loop });
       const gusts = new OscillatorNode(context, { frequency: 0.11 });
-      const loudness = new GainNode(context, { gain: indoor ? 0.09 : 0.05 });
-      gusts.connect(new GainNode(context, { gain: indoor ? 0.01 : 0.03 })).connect(loudness.gain);
-      wind.connect(filter).connect(loudness).connect(output);
-      air = [wind, gusts];
-      if (indoor) {
-        // Lamps on a tired generator.
-        const hum = new OscillatorNode(context, { type: "triangle", frequency: 50 });
-        hum.connect(new GainNode(context, { gain: 0.012 })).connect(output);
-        air.push(hum);
-      }
+      const loudness = new GainNode(context, { gain: indoor ? 0.12 : 0.16 });
+      gusts.connect(new GainNode(context, { gain: indoor ? 0.01 : 0.07 })).connect(loudness.gain);
+      bed.connect(loudness).connect(direct);
+      wet.gain.value = indoor ? 0.35 : 0.12;
+      air = [bed, gusts];
       for (const node of air) node.start();
     }
 
@@ -849,14 +852,51 @@ window.shell = (() => {
       if (context) return void context.resume();
       context = new AudioContext();
       output = new GainNode(context);
-      const press = new DynamicsCompressorNode(context, { threshold: -14, ratio: 6 });
-      output.connect(press);
+      // Only there to catch peaks when a lot happens at once.
+      const limit = { threshold: -3, knee: 2, ratio: 20, attack: 0.002, release: 0.12 };
+      const press = new DynamicsCompressorNode(context, limit);
+      direct = new GainNode(context);
+      direct.connect(press);
+      output.connect(direct);
       echo = new ConvolverNode(context);
-      output.connect(new GainNode(context, { gain: 0.5 })).connect(echo).connect(press);
-      press.connect(new GainNode(context, { gain: 0.7 })).connect(context.destination);
+      wet = new GainNode(context, { gain: 0 });
+      output.connect(echo).connect(wet).connect(press);
+      press.connect(new GainNode(context, { gain: 0.8 })).connect(context.destination);
+      load();
       noise = context.createBuffer(1, context.sampleRate, context.sampleRate);
       const samples = noise.getChannelData(0);
       for (let i = 0; i < samples.length; i++) samples[i] = Math.random() * 2 - 1;
+    }
+
+    async function load() {
+      await loadScript("sounds.js");
+      const decoded = {};
+      await Promise.all(
+        Object.entries(window.sounds).map(async ([name, takes]) => {
+          const files = takes.map((text) => Uint8Array.from(atob(text), (c) => c.charCodeAt(0)));
+          decoded[name] = await Promise.all(files.map((f) => context.decodeAudioData(f.buffer)));
+        }),
+      );
+      delete window.sounds;
+      clips = decoded;
+    }
+
+    /** Plays any take of a recording but the last one. */
+    function clip(to, name, volume = 1, { delay = 0, speed = 1, below = 0 } = {}) {
+      const all = clips[name];
+      let take = Math.floor(Math.random() * all.length);
+      if (take === takes.get(name)) take = (take + 1) % all.length;
+      takes.set(name, take);
+      const playbackRate = speed * (0.96 + Math.random() * 0.08);
+      const source = new AudioBufferSourceNode(context, { buffer: all[take], playbackRate });
+      const gain = new GainNode(context, { gain: volume });
+      source.connect(gain);
+      if (below) {
+        gain.connect(new BiquadFilterNode(context, { type: "lowpass", frequency: below })).connect(to);
+      } else {
+        gain.connect(to);
+      }
+      source.start(context.currentTime + delay);
     }
 
     // Volume envelope: jumps to `peak`, dies away over `length` seconds.
@@ -887,66 +927,35 @@ window.shell = (() => {
       source.start(at);
       source.stop(at + length + attack + 0.05);
     }
-    // A voice: a buzz shaped by two resonances of the mouth.
-    function voice(to, delay, peak, length, from, until, formants) {
-      for (const frequency of formants) {
-        const mouth = new BiquadFilterNode(context, { type: "bandpass", frequency, Q: 5 });
-        mouth.connect(to);
-        tone(mouth, delay, peak * 2.2, length, "sawtooth", from, until, 0.02);
-      }
-    }
-
     const vary = (value) => value * (0.93 + Math.random() * 0.14);
     const effects = {
-      pistol(to) {
-        hiss(to, 0, 1.1, 0.16, "lowpass", vary(5200), 500);
-        tone(to, 0, 0.9, 0.12, "triangle", vary(210), 50);
-      },
+      pistol: (to) => clip(to, "pistol", 0.9),
+      rifle: (to) => clip(to, "rifle", 0.95),
       shotgun(to) {
-        hiss(to, 0, 1.6, 0.42, "lowpass", vary(3600), 160);
-        tone(to, 0, 1.3, 0.25, "triangle", vary(130), 32);
-        hiss(to, 0.42, 0.25, 0.05, "bandpass", 1900);
-        hiss(to, 0.55, 0.3, 0.05, "bandpass", 1300);
+        clip(to, "shotgun", 1.1);
+        clip(to, "pump", 0.22, { delay: 0.45 });
       },
-      rifle(to) {
-        hiss(to, 0, 1.0, 0.11, "lowpass", vary(7000), 900);
-        tone(to, 0, 0.8, 0.07, "square", vary(170), 60);
-      },
-      distant(to) {
-        hiss(to, 0.5, 3.2, 1.8, "lowpass", vary(150), 45);
-        tone(to, 0.5, 2.2, 0.9, "sine", vary(48), 24);
-      },
+      distant: (to) => clip(to, "thunder", 0.99, { delay: 0.5, below: 420 }),
       swing: (to) => hiss(to, 0, 0.45, 0.2, "bandpass", vary(700), 2300, 2),
-      impact: (to) => hiss(to, 0.02, 0.5, 0.07, "bandpass", vary(2600), 900, 1.5),
+      impact: (to) => clip(to, "impact", 0.31),
       whizz: (to) => hiss(to, 0, 0.7, 0.16, "bandpass", 5200, 1500, 6),
-      click: (to) => hiss(to, 0, 0.5, 0.025, "bandpass", 3200, 3200, 3),
-      reload(to) {
-        hiss(to, 0.1, 0.4, 0.04, "bandpass", 1500, 1500, 3);
-        hiss(to, 0.7, 0.45, 0.05, "bandpass", 1100, 1100, 3);
-        hiss(to, 1.05, 0.5, 0.04, "bandpass", 2400, 2400, 3);
+      click: (to) => clip(to, "click", 0.25),
+      reload: (to) => clip(to, "reload", 0.31),
+      hurt: (to, who) => clip(to, `hurt-${who}`, 0.5),
+      yelp: (to, who) => clip(to, `yelp-${who}`, 0.5),
+      fall(to, who) {
+        clip(to, `fall-${who}`, 0.5);
+        clip(to, "body", 0.56, { delay: 0.6, speed: 0.8 });
+        clip(to, "gear", 0.19, { delay: 0.68 });
       },
-      hurt: (to) => voice(to, 0, 0.9, 0.3, vary(190), 115, [650, 1150]),
-      yelp: (to) => voice(to, 0, 0.9, 0.2, vary(280), 180, [750, 1400]),
-      fall(to) {
-        voice(to, 0, 0.8, 0.6, vary(170), 70, [550, 950]);
-        tone(to, 0.55, 1.0, 0.16, "sine", 90, 40);
-        hiss(to, 0.55, 0.4, 0.14, "lowpass", 700, 200);
-      },
-      chuckle(to) {
-        for (let i = 0; i < 3; i++) {
-          voice(to, 0.25 + i * 0.13, 0.45, 0.09, vary(165 - i * 12), 120, [600, 1000]);
-        }
-      },
+      chuckle: (to, who) => clip(to, `chuckle-${who}`, 0.25, { delay: 0.35 }),
       gate(to) {
-        hiss(to, 0, 0.8, 0.9, "lowpass", 240, 120);
-        for (const [i, note] of [294, 440, 587].entries()) {
-          tone(to, 0.25 + i * 0.16, 0.5, 1.4, "sine", note, note, 0.02);
-        }
+        clip(to, "slam", 0.62, { speed: 0.7 });
+        clip(to, "gate", 0.43, { delay: 0.05 });
       },
       shutter(to) {
-        for (let i = 0; i < 9; i++) hiss(to, i * 0.07, 0.5, 0.06, "bandpass", vary(1500 - i * 60), 700, 2);
-        tone(to, 0.68, 0.9, 0.16, "sine", 95, 45);
-        hiss(to, 0.68, 0.6, 0.12, "lowpass", 1400, 300);
+        for (let i = 0; i < 5; i++) clip(to, "clank", 0.12, { delay: i * 0.13, speed: 1.3 });
+        clip(to, "slam", 0.62, { delay: 0.68 });
       },
       ring(to) {
         for (const at of [0, 0.5]) {
@@ -957,27 +966,21 @@ window.shell = (() => {
         for (let i = 0; i < 14; i++) tone(to, i * 0.1, 0.4, 0.09, "square", i % 2 ? 880 : 905);
       },
       press(to) {
-        tone(to, 0, 1.6, 0.3, "sine", 72, 38);
-        hiss(to, 0, 1.0, 0.22, "lowpass", 900, 180);
-        hiss(to, 0.35, 0.9, 0.6, "highpass", 2600, 4200);
+        clip(to, "slam", 0.62, { speed: 0.6 });
+        clip(to, "steam", 0.19, { delay: 0.35 });
       },
       engine(to) {
         for (let i = 0; i < 6; i++) tone(to, i * 0.17, 0.5, 0.15, "sawtooth", vary(46), 40, 0.03);
         hiss(to, 0, 0.35, 1.0, "lowpass", 240, 200);
       },
       clatter(to) {
-        for (const [at, note] of [[0, 900], [0.11, 640], [0.19, 1150], [0.33, 700]]) {
-          hiss(to, at, 0.7, 0.05, "bandpass", vary(note * 2), note, 4);
-          tone(to, at, 0.25, 0.09, "triangle", vary(note), note * 0.8);
-        }
+        for (const at of [0, 0.14, 0.33]) clip(to, "metal", 0.37, { delay: at, speed: 1.2 });
       },
-      switch(to) {
-        for (let i = 0; i < 7; i++) hiss(to, i * 0.09, 0.6, 0.03, "bandpass", vary(1900), 1500, 3);
-      },
+      switch: (to) => clip(to, "click", 0.43, { speed: 0.8 }),
       tram(to) {
         for (const at of [0, 0.42]) {
-          tone(to, at, 0.45, 1.3, "sine", 1046, 1040);
-          tone(to, at, 0.2, 0.8, "sine", 2637, 2630);
+          tone(to, at, 0.2, 1.3, "sine", 1046, 1040);
+          tone(to, at, 0.08, 0.8, "sine", 2637, 2630);
         }
       },
       heart(to) {
@@ -988,15 +991,9 @@ window.shell = (() => {
         hiss(to, 0, 0.6, 0.9, "bandpass", 2600, 900, 0.5);
         hiss(to, 0.35, 0.5, 0.25, "highpass", 3800, 5200);
       },
-      lift: (to) => {
-        hiss(to, 0, 0.5, 0.03, "bandpass", 2100, 2100, 3);
-        hiss(to, 0.12, 0.12, 1.2, "bandpass", 1500, 1300, 0.6);
-      },
+      lift: (to) => clip(to, "handset", 0.31),
       wheels(to) {
-        for (const at of [0, 0.11, 0.31, 0.42]) {
-          hiss(to, at, 0.5, 0.05, "bandpass", vary(950), 600, 3);
-          tone(to, at, 0.18, 0.12, "triangle", vary(410), 380);
-        }
+        for (const at of [0, 0.11, 0.31, 0.42]) clip(to, "clank", 0.15, { delay: at, speed: 1.4 });
       },
       taps(to) {
         for (const at of [0, 0.19]) {
@@ -1005,48 +1002,44 @@ window.shell = (() => {
         }
       },
       hum(to) {
-        tone(to, 0, 0.55, 0.9, "sine", 294, 294, 0.5);
-        tone(to, 0, 0.3, 0.9, "sine", 441, 441, 0.5);
+        tone(to, 0, 0.2, 0.9, "sine", 294, 294, 0.5);
+        tone(to, 0, 0.1, 0.9, "sine", 441, 441, 0.5);
       },
       pickup(to) {
-        tone(to, 0, 0.25, 0.09, "square", 520);
-        tone(to, 0.08, 0.25, 0.14, "square", 780);
+        clip(to, "gear", 0.37);
+        clip(to, "click", 0.19, { delay: 0.12 });
       },
-      bump(to) {
-        tone(to, 0, 1.0, 0.12, "sine", vary(120), 45);
-        voice(to, 0.05, 0.4, 0.12, 150, 110, [450, 800]);
+      bump(to, who) {
+        clip(to, "body", 0.37);
+        clip(to, `jump-${who}`, 0.15, { delay: 0.04 });
       },
       inject(to) {
-        tone(to, 0, 0.05, 0.14, "square", 900, 500);
-        hiss(to, 0.06, 0.5, 0.35, "highpass", 3200, 5200);
+        clip(to, "click", 0.25);
+        clip(to, "air", 0.22, { delay: 0.08 });
       },
-      sigh: (to) => hiss(to, 0, 0.9, 0.3, "bandpass", 900, 420),
-      jump: (to) => voice(to, 0, 0.3, 0.1, vary(150), 210, [500, 1000]),
+      sigh: (to) => clip(to, "sigh", 0.31),
+      jump: (to, who) => clip(to, `jump-${who}`, 0.19),
       land(to) {
-        tone(to, 0, 0.8, 0.1, "sine", vary(100), 45);
-        hiss(to, 0, 0.4, 0.09, "lowpass", vary(900), 250);
+        clip(to, "body", 0.31, { speed: 0.8 });
+        clip(to, "step-concrete", 0.31);
       },
-      "step-concrete": (to) => hiss(to, 0, 0.4, 0.06, "lowpass", vary(1100), 300),
-      "step-grass"(to) {
-        hiss(to, 0, 0.22, 0.13, "highpass", vary(2800), 4200);
-      },
-      "step-metal"(to) {
-        hiss(to, 0, 0.3, 0.04, "bandpass", vary(1800));
-        tone(to, 0, 0.16, 0.3, "triangle", vary(620));
-        tone(to, 0, 0.1, 0.24, "sine", vary(1430));
-      },
-      "step-water": (to) => hiss(to, 0, 0.6, 0.24, "bandpass", vary(450), 1600, 1.2),
+      "step-concrete": (to) => clip(to, "step-concrete", 0.28),
+      "step-grass": (to) => clip(to, "step-grass", 0.25),
+      "step-metal": (to) => clip(to, "step-metal", 0.31),
+      "step-water": (to) => clip(to, "step-water", 0.25),
     };
 
     return {
       unlock,
       place,
-      play(name, left, ahead, volume) {
-        if (context?.state !== "running") return;
+      /** `who` is "man" or "woman", for the sounds that people make. */
+      play(name, left, ahead, volume, who = "man") {
+        if (!clips || context?.state !== "running") return;
         const gain = new GainNode(context, { gain: volume });
         // The default listener looks along -z with +x to the right.
         const panner = new PannerNode(context, {
-          panningModel: "HRTF",
+          // Made for headphones: speakers turn it into a hollow sound.
+          panningModel: $("headphones-on").checked ? "HRTF" : "equalpower",
           distanceModel: "inverse",
           refDistance: 2.5,
           rolloffFactor: 1.1,
@@ -1056,7 +1049,7 @@ window.shell = (() => {
         // Something exactly at the ears has no direction to pan to.
         gain.connect(Math.hypot(left, ahead) < 0.2 ? output : panner);
         panner.connect(output);
-        effects[name](gain);
+        effects[name](gain, who);
       },
       heartbeat(health) {
         if (context?.state !== "running" || health >= 35 || context.currentTime < nextBeat) return;
@@ -1085,6 +1078,11 @@ window.shell = (() => {
     radar: radar.draw,
     sound(name, left, ahead, volume) {
       sound.play(name, left, ahead, volume);
+      camera.heard(name, left, ahead);
+    },
+    /** A sound from someone's mouth. */
+    voice(name, woman, left, ahead, volume) {
+      sound.play(name, left, ahead, volume, woman ? "woman" : "man");
       camera.heard(name, left, ahead);
     },
     pose: () => debug("pose") ?? undefined,

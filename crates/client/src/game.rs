@@ -309,12 +309,19 @@ impl Game {
     }
 
     fn sound_at(&self, name: &str, at: Vec2, volume: f32) {
+        if let Some((left, ahead)) = self.earshot(at) {
+            shell::sound(name, left, ahead, volume);
+        }
+    }
+
+    /// Metres to the left and ahead of something that is close enough to hear.
+    fn earshot(&self, at: Vec2) -> Option<(f32, f32)> {
         let offset = at - self.pos;
         // At the end there is nothing left to listen for.
-        if offset.length() < EARSHOT && !self.released() {
+        (offset.length() < EARSHOT && !self.released()).then(|| {
             let left = -offset.dot(sim::right(self.yaw));
-            shell::sound(name, left, offset.dot(sim::forward(self.yaw)), volume);
-        }
+            (left, offset.dot(sim::forward(self.yaw)))
+        })
     }
 
     fn name_of(&self, id: PlayerId) -> &str {
@@ -426,15 +433,15 @@ impl Game {
                 from,
             } => {
                 if victim == me {
-                    shell::sound("hurt", 0.0, 0.0, 1.0);
+                    self.voice_from(me, "hurt");
                     self.mood.react(Stimulus::Hurt {
                         bearing: self.bearing(from),
                         damage: damage / sim::MAX_HEALTH,
                     });
                 } else {
-                    self.sound_from(victim, "yelp");
+                    self.voice_from(victim, "yelp");
                     if by == me && self.is_double(victim) {
-                        shell::sound("hurt", 0.0, 0.0, 1.0);
+                        self.voice_from(me, "hurt");
                         self.mood.react(Stimulus::Hurt {
                             bearing: self.bearing(from),
                             damage: damage / sim::MAX_HEALTH,
@@ -454,7 +461,7 @@ impl Game {
                         victim == me || by == me,
                     );
                 }
-                self.sound_from(victim, "fall");
+                self.voice_from(victim, "fall");
                 if victim == me {
                     self.mood.react(Stimulus::Died);
                     if !wordless {
@@ -463,7 +470,7 @@ impl Game {
                 } else if by == me && !self.is_double(victim) && self.map.mission.is_none() {
                     // In the campaign, these are people from down the hall.
                     self.mood.react(Stimulus::Kill);
-                    shell::sound("chuckle", 0.0, 0.0, 1.0);
+                    self.voice_from(me, "chuckle");
                 }
             }
             Event::Pickup { by, index } => {
@@ -483,13 +490,13 @@ impl Game {
                 }
             }
             Event::Bump { by } => {
-                self.sound_from(by, "bump");
+                self.voice_from(by, "bump");
                 if by == me {
                     self.mood.react(Stimulus::Bump);
                 }
             }
             Event::Jumped { by } => {
-                self.sound_from(by, "jump");
+                self.voice_from(by, "jump");
                 if by == me {
                     self.mood.react(Stimulus::Jumped);
                 }
@@ -550,6 +557,20 @@ impl Game {
     fn sound_from(&self, id: PlayerId, name: &str) {
         if let Some(at) = self.position_of(id) {
             self.sound_at(name, at, 1.0);
+        }
+    }
+
+    /// A sound from someone's mouth.
+    fn voice_from(&self, id: PlayerId, name: &str) {
+        let players = self.snapshot.as_ref().map_or(&[][..], |s| &s.players);
+        let Some(p) = players.iter().find(|p| p.id == id) else {
+            return;
+        };
+        let woman = Look::from_bytes(p.look).is_feminine();
+        if id == self.me {
+            shell::voice(name, woman, 0.0, 0.0, 1.0);
+        } else if let Some((left, ahead)) = self.earshot(p.pos) {
+            shell::voice(name, woman, left, ahead, 1.0);
         }
     }
 
