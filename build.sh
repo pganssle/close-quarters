@@ -20,7 +20,7 @@ mkdir -p target/dist
 cp LICENSE target/dist/
 .tools/bin/wasm-bindgen --target no-modules --no-typescript --out-dir target/dist \
     "target/wasm32-unknown-unknown/$profile/client.wasm"
-cp web/index.html web/icon.svg target/dist/
+cp web/index.html web/icon.svg web/laurel.svg target/dist/
 # Fonts are files too, as far as a page opened from disk is concerned.
 {
     for weight in 500 700; do
