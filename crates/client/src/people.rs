@@ -136,6 +136,28 @@ impl People {
         self.textures.entry(name).or_insert_with(load).clone()
     }
 
+    pub fn weave(&mut self, images: &mut Assets<Image>) -> Handle<Image> {
+        self.textures
+            .entry("twill")
+            .or_insert_with(|| {
+                // Alternating raised warp and weft threads, offset in diagonal rows.
+                let tile = image::RgbaImage::from_fn(128, 128, |x, y| {
+                    let warp = (x / 4 + y / 4) % 4 < 2;
+                    let slope = |i: u32| [-0.40, -0.14, 0.14, 0.40][(i % 4) as usize];
+                    let fuzz = ((x * 179 + y * 53 + x * y * 71) % 101) as f32 * 0.003 - 0.15;
+                    let n = Vec3::new(
+                        slope(x) * if warp { 1.0 } else { 0.22 } + fuzz,
+                        slope(y) * if warp { 0.22 } else { 1.0 } - fuzz,
+                        1.0,
+                    )
+                    .normalize();
+                    image::Rgba([n.x, n.y, n.z, 1.0].map(|v| ((v + 1.0) * 127.5) as u8))
+                });
+                images.add(assets::mipmapped(tile, false))
+            })
+            .clone()
+    }
+
     pub fn wounds(&mut self, images: &mut Assets<Image>) -> Handle<Image> {
         self.texture(OTHER[1], true, images)
     }
@@ -178,7 +200,8 @@ impl People {
             skin: materials.add(StandardMaterial {
                 base_color: rgb(if dark { tint * 1.15 } else { tint }),
                 normal_map_texture: Some(texture(OTHER[0], false)),
-                ..photo(texture(skin, true), 0.61)
+                reflectance: 0.44,
+                ..photo(texture(skin, true), 0.535)
             }),
             // The pictures of hair are grey, of about medium brightness.
             hair: materials.add(if look.hair > 0 {

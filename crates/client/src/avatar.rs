@@ -107,7 +107,11 @@ pub struct Person {
     /// Of half the head.
     width: f32,
     skin: Cut,
+    portrait: model::Portrait,
+    cloth: model::Portrait,
+    cloth_uv: Vec<[f32; 2]>,
     face: Cut,
+    wounds: model::Portrait,
     beard: Groom,
     hair: Option<Shape>,
     wisps: Option<Shape>,
@@ -129,20 +133,38 @@ impl Person {
             .as_ref()
             .filter(|_| look.hair >= 6)
             .map(|h| model::wisps(h, look.hair as usize - 1, look.hair_rgb()));
+        let skin = kit.bare_skin(outfit, FLOOR, true);
+        let face = kit.bare_skin(outfit, -0.13, true);
+        let garment = kit.cut(Item::Outfit(outfit), FLOOR);
+        let (portrait, cloth) = model::Portrait::pair(
+            kit.skin(&skin, &rest, &Expression::default()),
+            kit.worn(Item::Outfit(outfit), &garment, &rest),
+        );
+        // Keep the weave anchored to the rest pose even as the shoulders move.
+        let cloth_uv = cloth
+            .apply(kit.worn(Item::Outfit(outfit), &garment, &rest))
+            .positions
+            .into_iter()
+            .map(|[x, y, z]| [x * 30.0, (z * 0.52 - y) * 30.0])
+            .collect();
         Self {
+            cloth_uv,
+            portrait,
+            cloth,
             look,
             hairline: item.map(|hair| kit.hairline(hair, &rest)),
             waist: model::WAIST * kit.eye_height(&rest),
             width: kit.half_width(&rest),
             hair,
             wisps,
+            skin,
+            wounds: model::Portrait::new(&kit.skin(&face, &rest, &Expression::default())),
+            face,
             rest,
-            skin: kit.bare_skin(outfit, FLOOR, true),
-            face: kit.bare_skin(outfit, -0.13, true),
             beard: kit.beard(look.beard),
             brows: kit.cut(Item::Brows(look.brows as usize), FLOOR),
             lashes: kit.cut(Item::Lashes, FLOOR),
-            outfit: kit.cut(Item::Outfit(outfit), FLOOR),
+            outfit: garment,
             teeth: kit.cut(Item::Teeth, FLOOR),
             tongue: kit.cut(Item::Tongue, FLOOR),
         }
@@ -150,10 +172,15 @@ impl Person {
 
     fn shape(&self, part: Part, kit: &Kit, mesh: &[Vec3], pose: &Expression, lag: Vec3) -> Shape {
         match part {
-            Part::Skin => kit.skin(&self.skin, mesh, pose),
+            Part::Skin => self.portrait.apply(kit.skin(&self.skin, mesh, pose)),
             Part::Catchlights => catchlights(kit, mesh, pose),
             Part::Wounds => {
-                let mut shape = kit.skin(&self.face, mesh, &Expression::default());
+                if pose.blood <= 0.0 {
+                    return Shape::default();
+                }
+                let mut shape =
+                    self.wounds
+                        .apply(kit.skin(&self.face, mesh, &Expression::default()));
                 for (at, normal) in std::iter::zip(&mut shape.positions, &shape.normals) {
                     *at = (Vec3::from(*at) + Vec3::from(*normal) * 0.0003).to_array();
                 }
@@ -198,7 +225,7 @@ impl Person {
                 let mut shape =
                     kit.worn(Item::Outfit(self.look.outfit as usize), &self.outfit, mesh);
                 model::dye(&mut shape, &self.look, self.waist);
-                shape
+                self.cloth.apply(shape)
             }
             Part::Teeth => kit.worn(Item::Teeth, &self.teeth, mesh),
             Part::Tongue => kit.worn(Item::Tongue, &self.tongue, mesh),
@@ -236,7 +263,7 @@ fn catchlights(kit: &Kit, mesh: &[Vec3], pose: &Expression) -> Shape {
     for left in [true, false] {
         let center = kit.eye(mesh, left);
         let view = (Vec3::Z * CAMERA_DISTANCE - center).normalize();
-        let light = (Vec3::new(-0.42, 0.24, 0.70) - center).normalize();
+        let light = (Vec3::new(-0.42, 0.098, 0.70) - center).normalize();
         let normal = (view + light).normalize();
         let axis = gaze(pose) * Vec3::Z;
         let alignment = normal.dot(axis);
@@ -248,16 +275,16 @@ fn catchlights(kit: &Kit, mesh: &[Vec3], pose: &Expression) -> Shape {
             let offset = if i == 0 {
                 Vec3::ZERO
             } else {
-                Vec3::new(c * 0.00125, s * 0.00105, 0.0)
+                Vec3::new(c * 0.00142, s * 0.00120, 0.0)
             };
-            let at = center + normal * model::EYE_RADIUS * 1.064 + offset;
+            let at = center + normal * model::EYE_RADIUS * 1.084 + offset;
             shape.positions.push(at.to_array());
             shape.normals.push(normal.to_array());
             shape.tangents.push([1.0, 0.0, 0.0, 1.0]);
             shape.uvs.push([0.0; 2]);
             shape
                 .colors
-                .push([2.2, 2.05, 1.92, if i == 0 { strength } else { 0.0 }]);
+                .push([5.0, 4.65, 4.4, if i == 0 { strength } else { 0.0 }]);
             if i > 0 {
                 shape.indices.extend([base, base + i, base + 1 + i % 12]);
             }
@@ -341,7 +368,7 @@ pub fn setup(
         ..default()
     });
     let mirrors = materials.add(StandardMaterial {
-        base_color: Color::linear_rgba(1.0, 1.0, 1.0, 0.25),
+        base_color: Color::linear_rgba(1.0, 1.0, 1.0, 0.135),
         base_color_texture: Some(picture.clone()),
         alpha_mode: AlphaMode::Add,
         unlit: true,
@@ -466,7 +493,7 @@ pub fn setup(
             // unreadable in dark corners.
             rig.spawn((
                 SpotLight {
-                    intensity: 24_000.0,
+                    intensity: 31_000.0,
                     range: 2.5,
                     radius: 0.06,
                     color: Color::srgb(1.0, 0.95, 0.88),
@@ -479,18 +506,18 @@ pub fn setup(
                     ..default()
                 },
                 both.clone(),
-                Transform::from_xyz(-0.42, 0.40, 0.70).looking_at(Vec3::ZERO, Vec3::Y),
+                Transform::from_xyz(-0.60, 0.39, 0.56).looking_at(Vec3::ZERO, Vec3::Y),
             ));
             for (at, intensity, color) in [
                 (
                     Vec3::new(0.50, 0.12, 0.45),
-                    2_500.0,
+                    1_850.0,
                     Color::srgb(0.88, 0.92, 1.0),
                 ),
                 (
-                    Vec3::new(0.40, 0.22, -0.32),
-                    11_000.0,
-                    Color::srgb(0.6, 0.75, 1.0),
+                    Vec3::new(0.36, 0.16, -0.28),
+                    13_000.0,
+                    Color::srgb(0.69, 0.81, 1.0),
                 ),
                 (
                     Vec3::new(-0.42, 0.20, -0.30),
@@ -596,6 +623,11 @@ pub fn update(
     if changed {
         *person = Some(Person::new(&people.kit, look));
         let fabric = people.fabric(&look, &mut images, &mut materials);
+        let mut cloth = materials.get_mut(&fabric.outfit).unwrap();
+        cloth.normal_map_channel = bevy::mesh::UvChannel::Uv1;
+        cloth.normal_map_texture = Some(people.weave(&mut images));
+        cloth.perceptual_roughness = 0.76;
+        cloth.reflectance = 0.46;
         for (part, _, mut shown, _, _) in &mut placed.p1() {
             if let Some(material) = material(*part, &fabric) {
                 shown.0 = material.clone();
@@ -637,7 +669,12 @@ pub fn update(
             continue;
         }
         visibility.set_if_neq(Visibility::Inherited);
-        let _ = meshes.insert(&handle.0, to_mesh(shape));
+        let mut surface = to_mesh(shape);
+        if *part == Part::Outfit {
+            let weave = person.cloth_uv.clone();
+            surface.insert_attribute(Mesh::ATTRIBUTE_UV_1, weave);
+        }
+        let _ = meshes.insert(&handle.0, surface);
         match *part {
             Part::Eye { left } => {
                 *transform =

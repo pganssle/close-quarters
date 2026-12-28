@@ -39,9 +39,13 @@ pub(crate) use {model, surface};
 /// flickering in the distance. `colors` is false for textures that hold
 /// numbers.
 pub fn texture(bytes: &[u8], colors: bool) -> Image {
-    let mut level = image::load_from_memory(bytes)
+    let level = image::load_from_memory(bytes)
         .expect("the built-in textures are valid")
         .into_rgba8();
+    mipmapped(level, colors)
+}
+
+pub fn mipmapped(mut level: image::RgbaImage, colors: bool) -> Image {
     let size = Extent3d {
         width: level.width(),
         height: level.height(),

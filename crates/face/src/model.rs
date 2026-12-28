@@ -40,7 +40,9 @@ mod bone {
 }
 mod groom;
 pub mod motion;
+mod portrait;
 pub use groom::{Groom, wisps};
+pub use portrait::Portrait;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Item {
@@ -859,15 +861,15 @@ pub fn eyeball(pupil: f32, blood: f32) -> Shape {
                 .push([0.5 + 0.5 * out * cos, 0.5 - 0.5 * out * sin]);
             let color = if angle > IRIS { red } else { Vec3::ONE };
             // Lids and lashes keep light from the upper part.
-            let lid = 1.0 - 0.62 * smoothstep(-0.08, 0.55, dir.y);
+            let lid = 1.0 - 0.78 * smoothstep(-0.15, 0.34, dir.y);
             let rim = 1.0
-                - 0.42
+                - 0.68
                     * bump(
                         Vec2::new(angle, 0.0),
                         Vec2::new(IRIS, 0.0),
                         Vec2::splat(0.075),
                     );
-            let shade = lid * rim * if angle > IRIS { 0.68 } else { 0.83 };
+            let shade = lid * rim * if angle > IRIS { 0.72 } else { 0.65 };
             shape.colors.push((color * shade).extend(1.0).to_array());
             if ring > 0 && i > 0 {
                 let here = (ring * (AROUND + 1) + i) as u32;
@@ -887,7 +889,7 @@ pub const WAIST: f32 = -0.38;
 /// Trousers keep their own colour; `waist` is where they start.
 pub fn dye(shape: &mut Shape, look: &Look, waist: f32) {
     let denim = srgb(0x4a5a73);
-    let shirt = look.outfit_rgb();
+    let shirt = look.outfit_rgb() * 1.16 + Vec3::splat(0.026);
     // Overalls and suits are all of one colour.
     let split = look.outfit < 4;
     for (color, position) in std::iter::zip(&mut shape.colors, &shape.positions) {
