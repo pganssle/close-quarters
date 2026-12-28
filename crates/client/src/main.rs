@@ -52,6 +52,7 @@ fn main() {
                 air::change,
                 scenery::show_pickups,
                 scenery::show_gate,
+                props::carry,
                 others::update,
                 avatar::update,
                 air::update,

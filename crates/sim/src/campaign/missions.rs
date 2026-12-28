@@ -3,10 +3,13 @@
 use super::{At, Beat, Do::*, Gate, Goal, Mission, Order, Part, Prop, Side, When::*};
 use crate::Weapon;
 
-pub const MISSIONS: &[Mission] = &[MORNING_CHECK];
+pub const MISSIONS: &[Mission] = &[MORNING_CHECK, VISITING_HOURS];
 
 const VALE: &str = "Vale";
 const SAYE: &str = "Saye";
+const VENN: &str = "Venn";
+const PORTER: &str = "Porter";
+const ORDERLY: &str = "Orderly";
 
 /// Someone whose implant answers to the other side.
 const fn soldier(name: &'static str, at: At, look: u32) -> Part {
@@ -37,6 +40,7 @@ const MORNING_CHECK: Mission = Mission {
         ((17, 9), Gate::Door, false),
     ],
     props: &[(Prop::Switch, (16, 8))],
+    stretchers: &[],
     mercy: 0.5,
     cast: &[
         Part {
@@ -170,6 +174,158 @@ const MORNING_CHECK: Mission = Mission {
             name: "",
             when: &[Down(SAYE)],
             then: &[Fail("Saye is dead")],
+        },
+    ],
+};
+
+// The garden, from south to north: crates, the middle of the pool, crates
+// again, and the doors of the hospital. Walls in the four corners look like
+// arches from the path, and hide whoever comes through them.
+
+const WARD_DOORS: &[At] = &[(9, 0)];
+
+/// Unarmed, and in the way of every shot.
+const fn crew(name: &'static str, at: At, look: u32, noise: Option<&'static str>) -> Part {
+    Part {
+        name,
+        side: Side::Friend,
+        at,
+        look,
+        health: 100.0,
+        weapon: Weapon::Knife,
+        noise,
+    }
+}
+
+const VISITING_HOURS: Mission = Mission {
+    title: "Visiting hours",
+    map: 1,
+    start: (10, 13),
+    facing: (10, 14),
+    gates: &[((9, 0), Gate::Door, false)],
+    props: &[
+        (Prop::Stretcher, (6, 1)),
+        (Prop::Stretcher, (7, 1)),
+        (Prop::Stretcher, (12, 1)),
+    ],
+    stretchers: &[(PORTER, ORDERLY)],
+    mercy: 0.5,
+    cast: &[
+        crew(PORTER, (9, 10), 33, None),
+        crew(ORDERLY, (9, 11), 34, Some("wheels")),
+        soldier("Southwest", (2, 12), 12),
+        soldier("Southeast", (17, 12), 13),
+        soldier("Northwest", (1, 2), 14),
+        soldier("Northeast", (17, 2), 15),
+        soldier("Last", (2, 12), 16),
+    ],
+    beats: &[
+        Beat {
+            name: "wake",
+            when: &[],
+            then: &[
+                Enter(PORTER, Order::Wait),
+                Enter(ORDERLY, Order::Follow(PORTER, 2.2)),
+            ],
+        },
+        Beat {
+            name: "crates",
+            when: &[After("wake", 2.8)],
+            then: &[
+                Say(PORTER, "Middle of the pool next. We move when you do."),
+                Goal("Cover the stretcher crew", Goal::Someone(PORTER)),
+            ],
+        },
+        // The first ambush, from both arches in the south.
+        Beat {
+            name: "first ambush",
+            when: &[After("crates", 3.5)],
+            then: &[Enter("Southwest", Order::Hunt)],
+        },
+        Beat {
+            name: "",
+            when: &[
+                After("first ambush", 2.0),
+                Any(&[Down("Southwest"), After("first ambush", 9.0)]),
+            ],
+            then: &[Enter("Southeast", Order::Hunt)],
+        },
+        Beat {
+            name: "to the pool",
+            when: &[Down("Southwest"), Down("Southeast"), Near(PORTER, 9.0)],
+            then: &[Order(PORTER, Order::Go(&[(9, 7)], 0.5))],
+        },
+        Beat {
+            name: "pool",
+            when: &[
+                After("to the pool", 0.0),
+                Arrived(PORTER),
+                Near(PORTER, 6.0),
+            ],
+            then: &[Checkpoint, Say(PORTER, "Far bank. Where the crates are.")],
+        },
+        // The second one is on both flanks, and then behind them again.
+        Beat {
+            name: "to the bank",
+            when: &[After("pool", 3.0)],
+            then: &[
+                Order(PORTER, Order::Go(&[(9, 4)], 0.4)),
+                Enter("Northwest", Order::Hunt),
+            ],
+        },
+        Beat {
+            name: "",
+            when: &[
+                After("to the bank", 3.0),
+                Any(&[Down("Northwest"), After("to the bank", 10.0)]),
+            ],
+            then: &[Enter("Northeast", Order::Hunt)],
+        },
+        Beat {
+            name: "rear",
+            when: &[Down("Northwest"), Down("Northeast")],
+            then: &[Enter("Last", Order::Hunt)],
+        },
+        Beat {
+            name: "bank",
+            when: &[After("to the bank", 0.0), Arrived(PORTER), Down("Last")],
+            then: &[Call(PORTER, "Doors. Don't stop.")],
+        },
+        Beat {
+            name: "to the doors",
+            when: &[After("bank", 1.0), Near(PORTER, 9.0)],
+            then: &[Order(PORTER, Order::Go(&[(9, 1)], 0.6))],
+        },
+        Beat {
+            name: "doors",
+            when: &[
+                After("to the doors", 0.0),
+                Arrived(PORTER),
+                Near(PORTER, 6.0),
+            ],
+            then: &[
+                Goal("", Goal::Nowhere),
+                Say(VENN, "Set him down there. Ward nine."),
+                Say(VENN, "Nine. Nine again."),
+                Say(VENN, "They're all tagged for the same ward."),
+                Say(VALE, "They can't be. He was on the far bank when he fell."),
+                Say(VENN, "Come inside, Corporal. Bring your medic."),
+            ],
+        },
+        Beat {
+            name: "inside",
+            when: &[After("doors", 1.0), Quiet],
+            then: &[Open(WARD_DOORS), Goal("Go inside", Goal::At((9, 0)))],
+        },
+        Beat {
+            name: "",
+            when: &[After("inside", 0.0), In(((9, 0), (9, 0)))],
+            then: &[Win],
+        },
+        Beat {
+            name: "",
+            when: &[Any(&[Down(PORTER), Down(ORDERLY)])],
+            then: &[Fail("The stretcher crew is down")],
         },
     ],
 };

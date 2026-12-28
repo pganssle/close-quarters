@@ -824,10 +824,11 @@ impl World {
     }
 
     fn hurt(&mut self, victim: usize, attacker: usize, damage: f32, weapon: Weapon) {
-        let mercy = self.map.mission.map_or(1.0, |mission| mission.mercy);
+        let (shooter, target) = (&self.players[attacker], &self.players[victim]);
+        let mercy = (self.stage.as_ref()).map_or(1.0, |stage| stage.mercy(shooter, target));
         let (by, from) = (self.players[attacker].id, self.players[attacker].pos);
         let p = &mut self.players[victim];
-        let damage = damage * if p.actor.is_none() { mercy } else { 1.0 };
+        let damage = damage * mercy;
         p.health = (p.health - damage).max(0.0);
         // The pack is not used up, but it has to be done over.
         p.heal_left = None;

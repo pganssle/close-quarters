@@ -319,7 +319,13 @@ pub fn show_gate(
         light.intensity = 0.0;
         return;
     };
-    light.intensity = 300_000.0 * (1.0 + 0.35 * (time.elapsed_secs() * 2.8).sin());
+    let (color, intensity) = if game.map.mission.is_some() {
+        (Color::srgb(1.0, 0.7, 0.35), 90_000.0)
+    } else {
+        (GATE_COLOR, 300_000.0)
+    };
+    light.color = color;
+    light.intensity = intensity * (1.0 + 0.35 * (time.elapsed_secs() * 2.8).sin());
     transform.translation = Vec3::new(at.x, 1.7, at.y);
 }
 

@@ -122,6 +122,16 @@ impl Stage {
         }
     }
 
+    /// How much of the damage someone takes from a shot.
+    pub fn mercy(&self, shooter: &Player, victim: &Player) -> f32 {
+        // Everyone else is at the mercy of the player.
+        if self.side(shooter).is_none() || self.side(victim) == Some(Side::Hostile) {
+            1.0
+        } else {
+            self.mission.mercy
+        }
+    }
+
     /// Whether a shot can hurt someone. The cast doesn't hit its own side.
     pub fn may_hurt(&self, shooter: &Player, victim: &Player) -> bool {
         match (self.side(shooter), self.side(victim)) {
@@ -243,7 +253,7 @@ impl World {
         for p in &mut self.players {
             p.keep_supplied();
         }
-        self.rattle(&mut stage);
+        self.rattle(&mut stage, dt);
         if self.patient().is_some_and(|p| !p.alive()) {
             stage.failed = Some(("", RESPAWN_DELAY));
         }
@@ -395,13 +405,13 @@ impl World {
     }
 
     /// Lets those who can be heard from afar make their noise.
-    fn rattle(&mut self, stage: &mut Stage) {
+    fn rattle(&mut self, stage: &mut Stage, dt: f32) {
         for (part, role) in std::iter::zip(stage.mission.cast, &mut stage.script.cast) {
             let p = self.players.iter().find(|p| Some(p.id) == role.id);
             let Some((noise, p)) = part.noise.zip(p.filter(|p| p.alive())) else {
                 continue;
             };
-            role.walked += p.input.walk.y * super::WALK_SPEED / 60.0;
+            role.walked += p.input.walk.y * super::WALK_SPEED * dt;
             if role.walked > NOISE_INTERVAL {
                 role.walked = 0.0;
                 self.events.push(Event::Sound {

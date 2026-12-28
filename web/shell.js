@@ -946,6 +946,12 @@ window.shell = (() => {
         tone(to, 0.68, 0.9, 0.16, "sine", 95, 45);
         hiss(to, 0.68, 0.6, 0.12, "lowpass", 1400, 300);
       },
+      wheels(to) {
+        for (const at of [0, 0.11, 0.31, 0.42]) {
+          hiss(to, at, 0.5, 0.05, "bandpass", vary(950), 600, 3);
+          tone(to, at, 0.18, 0.12, "triangle", vary(410), 380);
+        }
+      },
       taps(to) {
         for (const at of [0, 0.19]) {
           hiss(to, at, 0.7, 0.03, "bandpass", 1700, 1300, 3);

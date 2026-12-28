@@ -1,6 +1,6 @@
 //! What missions of the campaign put on their maps: grilles, doors, switches.
 
-use crate::scenery::Scenery;
+use crate::{game::Game, scenery::Scenery};
 use bevy::{
     math::{ivec2, vec3},
     prelude::*,
@@ -84,7 +84,10 @@ pub fn furnish(
     let steel = paint(Color::srgb(0.36, 0.38, 0.4), 0.7, 0.0);
     let yellow = paint(Color::srgb(0.75, 0.52, 0.1), 0.1, 0.0);
     let lamp = paint(Color::srgb(1.0, 0.55, 0.15), 0.0, 6.0);
-    let mut build = |boxes: Boxes, material: &Handle<StandardMaterial>, place: Transform| {
+    let build = |commands: &mut Commands,
+                 boxes: Boxes,
+                 material: &Handle<StandardMaterial>,
+                 place: Transform| {
         for (size, at) in boxes {
             commands.spawn((
                 Scenery,
@@ -95,6 +98,8 @@ pub fn furnish(
         }
     };
 
+    let litter = Litter::new(meshes, materials);
+
     for (at, gate, _) in mission.gates {
         let at = IVec2::from(*at);
         let index = map.gates.iter().position(|other| *other == at);
@@ -104,13 +109,13 @@ pub fn furnish(
             Transform::from_xyz(middle.x, 0.0, middle.y).with_rotation(along_the_wall(map, at));
         // What rolls up ends in a box under the ceiling.
         let housing = (vec3(TILE, 0.3, 0.36), vec3(0.0, WALL_HEIGHT - 0.15, 0.0));
-        build(vec![housing], &yellow, place);
+        build(commands, vec![housing], &yellow, place);
         if !open {
             let shut = match gate {
                 Gate::Grille => bars(),
                 Gate::Door => planks(),
             };
-            build(shut, &steel, place);
+            build(commands, shut, &steel, place);
         }
     }
 
@@ -124,19 +129,175 @@ pub fn furnish(
             Prop::Switch => {
                 let case = (vec3(0.34, 0.5, 0.14), vec3(0.0, 1.35, 0.07));
                 let pipe = (vec3(0.05, 1.6, 0.05), vec3(0.0, 2.4, 0.04));
-                build(vec![case, pipe], &yellow, place);
+                build(commands, vec![case, pipe], &yellow, place);
                 build(
+                    commands,
                     vec![(vec3(0.05, 0.22, 0.12), vec3(0.0, 1.35, 0.18))],
                     &steel,
                     place,
                 );
                 build(
+                    commands,
                     vec![(vec3(0.09, 0.09, 0.06), vec3(0.0, 1.72, 0.05))],
                     &lamp,
                     place,
                 );
             }
-            Prop::Telephone | Prop::Stretcher => {}
+            Prop::Stretcher => {
+                let place = Transform::from_xyz(middle.x, PARKED, middle.y);
+                let stretcher = litter.build(commands);
+                commands.entity(stretcher).insert(place);
+            }
+            Prop::Telephone => {}
         }
+    }
+    for carriers in mission.stretchers {
+        let stretcher = litter.build(commands);
+        let carried = Carried {
+            carriers: *carriers,
+        };
+        commands.entity(stretcher).insert(carried);
+    }
+}
+
+/// Height of a stretcher that stands on its own legs.
+const PARKED: f32 = 0.45;
+/// Height at which it is carried.
+const HELD: f32 = 0.78;
+
+/// A stretcher on its way, between the one in front and the one behind.
+#[derive(Component)]
+pub struct Carried {
+    carriers: (&'static str, &'static str),
+}
+
+/// What stretchers are made of. They lie along the z axis, head first.
+struct Litter {
+    parts: Vec<(Handle<Mesh>, Handle<StandardMaterial>, Transform)>,
+}
+
+impl Litter {
+    fn new(meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMaterial>) -> Self {
+        let mut cloth = |r, g, b| {
+            materials.add(StandardMaterial {
+                base_color: Color::srgb(r, g, b),
+                perceptual_roughness: 0.95,
+                reflectance: 0.1,
+                ..default()
+            })
+        };
+        let (canvas, blanket) = (cloth(0.32, 0.35, 0.22), cloth(0.42, 0.13, 0.11));
+        let (steel, skin) = (cloth(0.4, 0.4, 0.42), cloth(0.5, 0.33, 0.25));
+        let (hair, pillow) = (cloth(0.07, 0.05, 0.04), cloth(0.7, 0.69, 0.64));
+        let cube = meshes.add(Cuboid::from_length(1.0));
+        let pole = meshes.add(Cylinder::new(0.022, 2.3));
+        let body = meshes.add(Capsule3d::new(0.5, 1.0));
+        let ball = meshes.add(Sphere::new(0.5));
+        let along = Quat::from_rotation_x(FRAC_PI_2);
+        let part = |mesh: &Handle<Mesh>, material: &Handle<StandardMaterial>, place| {
+            (mesh.clone(), material.clone(), place)
+        };
+        let mut parts = vec![
+            part(
+                &cube,
+                &canvas,
+                Transform::from_scale(vec3(0.54, 0.025, 1.85)),
+            ),
+            // Legs and trunk under a blanket.
+            part(
+                &body,
+                &blanket,
+                Transform::from_xyz(0.0, 0.1, 0.12)
+                    .with_rotation(along)
+                    .with_scale(vec3(0.44, 0.76, 0.24)),
+            ),
+            part(
+                &body,
+                &blanket,
+                Transform::from_xyz(0.0, 0.13, -0.28)
+                    .with_rotation(along)
+                    .with_scale(vec3(0.5, 0.3, 0.3)),
+            ),
+            part(
+                &cube,
+                &pillow,
+                Transform::from_xyz(0.0, 0.05, -0.76).with_scale(vec3(0.42, 0.08, 0.28)),
+            ),
+            part(
+                &ball,
+                &skin,
+                Transform::from_xyz(0.0, 0.17, -0.72).with_scale(vec3(0.17, 0.2, 0.23)),
+            ),
+            part(
+                &ball,
+                &hair,
+                Transform::from_xyz(0.0, 0.165, -0.76).with_scale(vec3(0.185, 0.185, 0.2)),
+            ),
+        ];
+        for side in [-0.29, 0.29] {
+            parts.push(part(
+                &pole,
+                &steel,
+                Transform::from_xyz(side, 0.0, 0.0).with_rotation(along),
+            ));
+            for end in [-0.7, 0.7] {
+                parts.push(part(
+                    &cube,
+                    &steel,
+                    Transform::from_xyz(side, -PARKED / 2.0, end)
+                        .with_scale(vec3(0.03, PARKED, 0.03)),
+                ));
+            }
+        }
+        Self { parts }
+    }
+
+    fn build(&self, commands: &mut Commands) -> Entity {
+        let mut stretcher = commands.spawn((Scenery, Transform::default(), Visibility::default()));
+        stretcher.with_children(|stretcher| {
+            for (mesh, material, place) in &self.parts {
+                stretcher.spawn((
+                    Mesh3d(mesh.clone()),
+                    MeshMaterial3d(material.clone()),
+                    *place,
+                ));
+            }
+        });
+        stretcher.id()
+    }
+}
+
+/// Keeps stretchers between those who carry them.
+pub fn carry(
+    game: Res<Game>,
+    time: Res<Time>,
+    mut stretchers: Query<(&Carried, &mut Transform, &mut Visibility)>,
+) {
+    for (carried, mut transform, mut visibility) in &mut stretchers {
+        let (front, rear) = carried.carriers;
+        let find = |name| game.opponents().find(|p| p.name == name);
+        let Some((front, rear)) = find(front).zip(find(rear)) else {
+            *visibility = Visibility::Hidden;
+            continue;
+        };
+        let height = if front.alive() && rear.alive() {
+            HELD
+        } else {
+            0.06
+        };
+        let middle = (front.pos + rear.pos) / 2.0;
+        let way = front.pos - rear.pos;
+        let target = vec3(middle.x, height, middle.y);
+        // Glides like the people who carry it, unless a checkpoint moved them.
+        let first = *visibility == Visibility::Hidden;
+        let blend = if first || transform.translation.distance(target) > 3.0 {
+            1.0
+        } else {
+            1.0 - (-time.delta_secs() / 0.06).exp()
+        };
+        *visibility = Visibility::Inherited;
+        transform.translation = transform.translation.lerp(target, blend);
+        let turn = Quat::from_rotation_y(sim::yaw_towards(way));
+        transform.rotation = transform.rotation.slerp(turn, blend);
     }
 }

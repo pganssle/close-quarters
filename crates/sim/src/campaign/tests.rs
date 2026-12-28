@@ -30,12 +30,18 @@ impl Player {
             return;
         }
         match self.now.scene.as_ref().and_then(|scene| scene.goal) {
-            Some(goal) if goal.distance(self.me().pos) > 0.4 => self.walk_to(goal),
+            Some(goal) if goal.distance(self.me().pos) > self.reach(goal) => self.walk_to(goal),
             _ => self.act(Input {
                 yaw: self.me().yaw,
                 ..Input::default()
             }),
         }
+    }
+
+    /// How close to get to a goal. People don't like to be walked into.
+    fn reach(&self, goal: Vec2) -> f32 {
+        let someone = self.now.players.iter().any(|p| p.pos == goal);
+        if someone { 4.0 } else { 0.4 }
     }
 
     fn follow_until(&mut self, seconds: usize, mut done: impl FnMut(&Self) -> bool) {
@@ -140,6 +146,71 @@ fn morning_check_can_be_completed() {
     assert_eq!(player.checkpoints(), 1);
     assert!(player.position("Saye").is_some());
     assert_eq!(player.heard("I can feel the kick. I can't let go."), 1);
+}
+
+#[test]
+fn visiting_hours_can_be_completed() {
+    let mut player = play(1);
+    player.follow_until(240, Player::finished);
+    assert_eq!(player.checkpoints(), 1);
+    assert!(player.position("Porter").is_some() && player.position("Orderly").is_some());
+    let wheels = |e: &&Event| matches!(e, Event::Sound { name, .. } if name == "wheels");
+    assert!(player.events.iter().filter(wheels).count() > 3);
+}
+
+#[test]
+fn the_stretcher_crew_waits_for_vale() {
+    let mut player = play(1);
+    let start = player.position("Porter").unwrap();
+    let corner = tile_center(IVec2::new(1, 13));
+    for _ in 0..60 * SECOND {
+        let at = player.enemy();
+        if at.is_none_or(|at| !player.shoot(at)) {
+            player.walk_to(corner);
+        }
+    }
+    assert_eq!(player.position("Southeast"), None);
+    assert_eq!(player.position("Porter"), Some(start));
+    player.follow_until(60, |p| p.position("Porter") != Some(start));
+}
+
+#[test]
+fn losing_the_stretcher_crew_leads_back_to_the_pool() {
+    let mut player = play(1);
+    player.follow_until(120, |p| p.checkpoints() == 1);
+    while player.now.own.respawn.is_none() {
+        let porter = player.position("Porter").unwrap();
+        if !player.shoot(porter) {
+            player.walk_to(porter);
+        }
+    }
+    let failure = &player.now.scene.as_ref().unwrap().failure;
+    assert_eq!(failure, "The stretcher crew is down");
+    while player.now.own.respawn.is_some() {
+        player.follow();
+    }
+    let porter = player.position("Porter").unwrap();
+    assert!(porter.distance(tile_center(IVec2::new(9, 7))) < 1.0);
+    player.follow_until(240, Player::finished);
+}
+
+#[test]
+fn vale_dying_leads_back_to_the_pool_too() {
+    let mut player = play(1);
+    player.follow_until(120, |p| p.checkpoints() == 1);
+    // Runs into the arches with the trigger alone.
+    let mut ticks = 0;
+    while player.now.own.respawn.is_none() {
+        let far = tile_center(IVec2::new(1, 5));
+        player.walk_to(far);
+        ticks += 1;
+        assert!(ticks < 300 * SECOND, "nobody attacks");
+    }
+    while player.now.own.respawn.is_some() {
+        player.follow();
+    }
+    assert_eq!(player.me().health, crate::MAX_HEALTH);
+    player.follow_until(240, Player::finished);
 }
 
 #[test]

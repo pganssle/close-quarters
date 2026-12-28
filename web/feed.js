@@ -41,6 +41,7 @@ const CAPTIONS = {
   gate: "Door opens",
   shutter: "Shutter rattles",
   taps: "Two taps",
+  wheels: "Wheels on paving",
   distant: "Distant explosion",
 };
 /** Sounds that come over the radio. */

@@ -28,8 +28,10 @@ pub struct Mission {
     /// they start out open.
     pub gates: &'static [(At, Gate, bool)],
     pub props: &'static [(Prop, At)],
-    /// How much of the damage from others Vale takes. Unlike in a match, a
-    /// mistake costs more than a few points.
+    /// Who carries stretchers: the one in front and the one behind.
+    pub stretchers: &'static [(&'static str, &'static str)],
+    /// How much of the damage from others Vale and friends take. Unlike in a
+    /// match, a mistake costs more than a few points.
     pub mercy: f32,
     pub cast: &'static [Part],
     pub beats: &'static [Beat],
