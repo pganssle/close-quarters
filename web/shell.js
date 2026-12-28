@@ -40,7 +40,20 @@ window.shell = (() => {
   }
   const keepLook = () => saved.set("avatar", JSON.stringify([...look]));
   keepLook();
-  $("name").value = query.get("name") ?? saved.get("name", "");
+  // Any two of these fit into the 16 characters that a name can have.
+  const randomName = () => {
+    const pick = (words) => words[randomSeed() % words.length];
+    const first = pick([
+      "Anxious", "Bashful", "Bitter", "Clammy", "Gloomy", "Grumpy", "Haunted", "Jumpy",
+      "Nervous", "Puzzled", "Queasy", "Shifty", "Sleepy", "Smug", "Startled", "Sweaty",
+    ]);
+    const second = pick([
+      "Beard", "Cheek", "Dentist", "Earlobe", "Eyelid", "Fringe", "Molar", "Mole",
+      "Nostril", "Pore", "Stubble", "Temple", "Tonsil", "Tooth", "Whisker", "Wrinkle",
+    ]);
+    return `${first} ${second}`;
+  };
+  $("name").value = query.get("name") || saved.get("name", "") || randomName();
   $("sensitivity").value = saved.get("sensitivity", 1);
   $("sensitivity").addEventListener("input", (e) => saved.set("sensitivity", e.target.value));
   for (const button of document.querySelectorAll(".open-settings")) {
