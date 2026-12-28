@@ -446,10 +446,8 @@ impl Game {
                     if !wordless {
                         shell::announce(&format!("{} got you", self.name_of(by)));
                     }
-                } else if by == me && self.map.mission.is_some() {
-                    // These are people from down the hall.
-                    self.mood.react(Stimulus::Pickup);
-                } else if by == me && !self.is_double(victim) {
+                } else if by == me && !self.is_double(victim) && self.map.mission.is_none() {
+                    // In the campaign, these are people from down the hall.
                     self.mood.react(Stimulus::Kill);
                     shell::sound("chuckle", 0.0, 0.0, 1.0);
                 }

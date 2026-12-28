@@ -31,6 +31,8 @@ pub(super) struct Stage {
     pub mission: &'static Mission,
     script: Script,
     saved: Option<Box<Saved>>,
+    /// Whether a checkpoint has just been reached.
+    reached: bool,
     /// Conversation that has been heard.
     told: HashSet<&'static str>,
     /// Why the link is down, and seconds until it is back.
@@ -55,6 +57,8 @@ struct Script {
     objective: &'static str,
     goal: Goal,
     radio: bool,
+    /// A sound, where it is, seconds from one to the next and until the next.
+    ringing: Option<(&'static str, At, f32, f32)>,
     lines: VecDeque<Line>,
     /// Seconds left of the current line.
     speaking: f32,
@@ -102,10 +106,12 @@ impl Stage {
                 objective: "",
                 goal: Goal::Nowhere,
                 radio: true,
+                ringing: None,
                 lines: VecDeque::new(),
                 speaking: 0.0,
             },
             saved: None,
+            reached: false,
             told: HashSet::new(),
             failed: None,
         }
@@ -234,7 +240,6 @@ impl World {
         };
         stage.failed = None;
         stage.script = saved.script;
-        stage.script.lines.clear();
         stage.script.speaking = 0.0;
         self.players = saved.players;
         self.pickups = saved.pickups;
@@ -269,6 +274,10 @@ impl World {
                     self.perform(&mut stage, action);
                 }
             }
+        }
+        // Only now, so that it covers all of what the beat brought about.
+        if std::mem::take(&mut stage.reached) && stage.failed.is_none() {
+            self.save(&mut stage);
         }
         stage.script.speaking -= dt;
         while stage.script.speaking <= 0.0
@@ -367,9 +376,16 @@ impl World {
                 name: name.to_owned(),
                 at: at.map(center),
             }),
-            Do::Radio(on) => script.radio = on,
+            Do::Repeat(name, at, seconds) => script.ringing = Some((name, at, seconds, 0.0)),
+            Do::Hush => script.ringing = None,
+            Do::Radio(on) => {
+                script.radio = on;
+                // Whatever was still to be said doesn't come through.
+                script.lines.clear();
+                script.speaking = 0.0;
+            }
             Do::Checkpoint => {
-                self.save(stage);
+                stage.reached = true;
                 self.events.push(Event::Checkpoint);
             }
             Do::Fail(reason) => stage.failed = Some((reason, RESPAWN_DELAY)),
@@ -404,8 +420,18 @@ impl World {
         });
     }
 
-    /// Lets those who can be heard from afar make their noise.
+    /// Makes the sounds that go on in the background.
     fn rattle(&mut self, stage: &mut Stage, dt: f32) {
+        if let Some((name, at, seconds, left)) = &mut stage.script.ringing {
+            *left -= dt;
+            if *left <= 0.0 {
+                *left += *seconds;
+                self.events.push(Event::Sound {
+                    name: (*name).to_owned(),
+                    at: Some(center(*at)),
+                });
+            }
+        }
         for (part, role) in std::iter::zip(stage.mission.cast, &mut stage.script.cast) {
             let p = self.players.iter().find(|p| Some(p.id) == role.id);
             let Some((noise, p)) = part.noise.zip(p.filter(|p| p.alive())) else {
@@ -564,6 +590,8 @@ impl World {
 }
 
 fn call(script: &mut Script, speaker: &'static str, text: &'static str) {
+    // An older direction is out of date by now.
+    script.lines.retain(|line| !line.needed);
     script.lines.push_front(Line {
         speaker,
         text,

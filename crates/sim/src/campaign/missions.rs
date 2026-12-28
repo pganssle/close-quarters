@@ -3,11 +3,13 @@
 use super::{At, Beat, Do::*, Gate, Goal, Mission, Order, Part, Prop, Side, When::*};
 use crate::Weapon;
 
-pub const MISSIONS: &[Mission] = &[MORNING_CHECK, VISITING_HOURS];
+pub const MISSIONS: &[Mission] = &[MORNING_CHECK, VISITING_HOURS, THE_LONG_WAY_HOME];
 
 const VALE: &str = "Vale";
 const SAYE: &str = "Saye";
 const VENN: &str = "Venn";
+const CLERK: &str = "Clerk";
+const RUSK: &str = "Rusk";
 const PORTER: &str = "Porter";
 const ORDERLY: &str = "Orderly";
 
@@ -326,6 +328,199 @@ const VISITING_HOURS: Mission = Mission {
             name: "",
             when: &[Any(&[Down(PORTER), Down(ORDERLY)])],
             then: &[Fail("The stretcher crew is down")],
+        },
+    ],
+};
+
+// The rooftops, from the south round the eastern stairwells to the laundry in
+// the northwest. The metal span in the middle is the last crossing. The rifle
+// is off to the west.
+
+const PHONE: At = (8, 1);
+
+const THE_LONG_WAY_HOME: Mission = Mission {
+    title: "The long way home",
+    map: 2,
+    start: (10, 12),
+    facing: (10, 11),
+    gates: &[],
+    props: &[(Prop::Telephone, PHONE)],
+    stretchers: &[],
+    mercy: 0.5,
+    cast: &[
+        soldier("Walkway", (18, 10), 41),
+        soldier("Stairwell", (16, 2), 42),
+        soldier("Across", (9, 13), 43),
+        soldier("Wave 1", (5, 8), 44),
+        soldier("Wave 2", (15, 8), 45),
+        soldier("Wave 3", (12, 1), 46),
+        soldier("Wave 4", (1, 8), 47),
+    ],
+    beats: &[
+        Beat {
+            name: "wake",
+            when: &[],
+            then: &[],
+        },
+        Beat {
+            name: "start",
+            when: &[After("wake", 2.8)],
+            then: &[
+                Say(
+                    VENN,
+                    "This was my way out, Corporal. You're walking it backwards.",
+                ),
+                Goal("Reach the east stairs", Goal::At((18, 11))),
+            ],
+        },
+        Beat {
+            name: "",
+            when: &[After("start", 1.0), Quiet],
+            then: &[Say(
+                VALE,
+                "There's a rifle in the southwest corner. Long way round.",
+            )],
+        },
+        // Whoever this is has to cross the metal to get to Vale.
+        Beat {
+            name: "",
+            when: &[Any(&[In(((12, 10), (16, 13))), After("start", 40.0)])],
+            then: &[Enter("Walkway", Order::Hunt)],
+        },
+        Beat {
+            name: "stairs",
+            when: &[After("start", 0.0), In(((18, 9), (19, 12)))],
+            then: &[
+                Checkpoint,
+                Say(VENN, "Now north, between the stairwells."),
+                Goal("Reach the last crossing", Goal::At((15, 7))),
+            ],
+        },
+        Beat {
+            name: "",
+            when: &[After("stairs", 1.0)],
+            then: &[Enter("Stairwell", Order::Hunt)],
+        },
+        Beat {
+            name: "crossing",
+            when: &[After("stairs", 0.0), In(((14, 6), (16, 8)))],
+            then: &[
+                Goal("", Goal::Nowhere),
+                Call(VENN, "The phone's on the laundry wall. Ask for the—"),
+            ],
+        },
+        Beat {
+            name: "outage",
+            when: &[After("crossing", 2.4)],
+            then: &[
+                Radio(false),
+                Sound("static", None),
+                Say(
+                    VALE,
+                    "She's gone. It's all right. I know the way from here.",
+                ),
+            ],
+        },
+        Beat {
+            name: "count",
+            when: &[After("outage", 1.5), Quiet, Down("Stairwell")],
+            then: &[
+                Checkpoint,
+                Call(VALE, "Twenty paces. Straight along the metal."),
+                Goal("Follow Vale's count", Goal::At((7, 6))),
+            ],
+        },
+        Beat {
+            name: "",
+            when: &[After("count", 1.0), In(((11, 6), (13, 7)))],
+            then: &[Call(VALE, "Fifteen.")],
+        },
+        Beat {
+            name: "",
+            when: &[After("count", 1.0), In(((9, 6), (10, 7)))],
+            then: &[Call(VALE, "Five.")],
+        },
+        Beat {
+            name: "across",
+            when: &[After("count", 0.0), In(((7, 6), (12, 7)))],
+            then: &[Enter("Across", Order::Guard((9, 10)))],
+        },
+        Beat {
+            name: "roof",
+            when: &[After("across", 0.0), In(((7, 3), (8, 6)))],
+            then: &[
+                Call(VALE, "Here. The phone's on the north wall."),
+                Goal("Reach the phone", Goal::At(PHONE)),
+            ],
+        },
+        // Whoever stayed behind comes along for the defence.
+        Beat {
+            name: "ring",
+            when: &[After("count", 0.0), In((PHONE, PHONE))],
+            then: &[
+                Checkpoint,
+                Repeat("ring", PHONE, 4.0),
+                Call(VALE, "It's ringing. Watch the stairs."),
+                Goal("Hold the roof", Goal::Nowhere),
+                Order("Across", Order::Hunt),
+            ],
+        },
+        Beat {
+            name: "",
+            when: &[After("ring", 4.0)],
+            then: &[Enter("Wave 1", Order::Hunt)],
+        },
+        Beat {
+            name: "",
+            when: &[After("ring", 14.0)],
+            then: &[Enter("Wave 2", Order::Hunt)],
+        },
+        Beat {
+            name: "",
+            when: &[After("ring", 25.0)],
+            then: &[Enter("Wave 3", Order::Hunt)],
+        },
+        Beat {
+            name: "",
+            when: &[After("ring", 33.0)],
+            then: &[Enter("Wave 4", Order::Hunt)],
+        },
+        Beat {
+            name: "answer",
+            when: &[
+                After("ring", 42.0),
+                Down("Wave 1"),
+                Down("Wave 2"),
+                Down("Wave 3"),
+                Down("Wave 4"),
+                Quiet,
+            ],
+            then: &[
+                Hush,
+                Sound("lift", Some(PHONE)),
+                Goal("", Goal::Nowhere),
+                Say(CLERK, "River gates. Make it quick."),
+                Say(RUSK, "Nobody crosses that bridge until I—"),
+                Say(VALE, "That's Rusk."),
+                Say(RUSK, "—give the word. Hold it."),
+                Say(CLERK, "Who is this?"),
+                Say(VALE, "Wrong number."),
+            ],
+        },
+        Beat {
+            name: "radio",
+            when: &[After("answer", 1.0), Quiet],
+            then: &[
+                Radio(true),
+                Sound("static", None),
+                Say(VENN, "Corporal? I lost you."),
+                Say(VALE, "It's Rusk. He's keeping the bridge."),
+            ],
+        },
+        Beat {
+            name: "",
+            when: &[After("radio", 1.0), Quiet],
+            then: &[Win],
         },
     ],
 };

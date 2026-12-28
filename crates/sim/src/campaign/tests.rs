@@ -214,6 +214,42 @@ fn vale_dying_leads_back_to_the_pool_too() {
 }
 
 #[test]
+fn the_long_way_home_can_be_completed() {
+    let mut player = play(2);
+    player.follow_until(240, |p| !p.now.scene.as_ref().unwrap().radio);
+    player.follow_until(240, |p| p.objective() == "Hold the roof");
+    let rung = player.events.len();
+    player.follow_until(240, Player::finished);
+    let ring = |e: &&Event| matches!(e, Event::Sound { name, .. } if name == "ring");
+    assert!(player.events[rung..].iter().filter(ring).count() >= 9);
+    assert!(player.now.scene.as_ref().unwrap().radio);
+    assert_eq!(player.checkpoints(), 3);
+}
+
+#[test]
+fn dying_on_the_roof_starts_the_call_over() {
+    let mut player = play(2);
+    player.follow_until(240, |p| p.objective() == "Hold the roof");
+    let mut ticks = 0;
+    while player.now.own.respawn.is_none() {
+        player.act(Input::default());
+        ticks += 1;
+        assert!(ticks < 180 * SECOND, "nobody attacks");
+    }
+    while player.now.own.respawn.is_some() {
+        player.follow();
+    }
+    assert_eq!(player.objective(), "Hold the roof");
+    assert!(player.position("Wave 1").is_none());
+    let phone = tile_center(IVec2::new(8, 1));
+    assert!(player.me().pos.distance(phone) < 1.5);
+    let before = player.events.len();
+    player.follow_until(240, Player::finished);
+    let answer = |e: &&Event| matches!(e, Event::Sound { name, .. } if name == "ring");
+    assert!(player.events[before..].iter().filter(answer).count() >= 9);
+}
+
+#[test]
 fn the_first_shot_goes_over_vales_head() {
     let mut player = play(0);
     let from = player.me().pos;

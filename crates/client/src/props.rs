@@ -83,6 +83,8 @@ pub fn furnish(
     };
     let steel = paint(Color::srgb(0.36, 0.38, 0.4), 0.7, 0.0);
     let yellow = paint(Color::srgb(0.75, 0.52, 0.1), 0.1, 0.0);
+    let olive = paint(Color::srgb(0.2, 0.23, 0.13), 0.2, 0.0);
+    let black = paint(Color::srgb(0.03, 0.03, 0.03), 0.0, 0.0);
     let lamp = paint(Color::srgb(1.0, 0.55, 0.15), 0.0, 6.0);
     let build = |commands: &mut Commands,
                  boxes: Boxes,
@@ -148,7 +150,17 @@ pub fn furnish(
                 let stretcher = litter.build(commands);
                 commands.entity(stretcher).insert(place);
             }
-            Prop::Telephone => {}
+            Prop::Telephone => {
+                let case = (vec3(0.3, 0.42, 0.16), vec3(0.0, 1.4, 0.08));
+                let bells = (vec3(0.2, 0.07, 0.07), vec3(0.0, 1.66, 0.09));
+                let cradle = (vec3(0.09, 0.05, 0.1), vec3(-0.2, 1.52, 0.1));
+                let handset = (vec3(0.05, 0.26, 0.06), vec3(-0.2, 1.42, 0.15));
+                let crank = (vec3(0.08, 0.03, 0.03), vec3(0.19, 1.36, 0.1));
+                let line = (vec3(0.03, 1.6, 0.03), vec3(0.06, 2.45, 0.03));
+                build(commands, vec![case, line], &olive, place);
+                build(commands, vec![bells, cradle, crank], &steel, place);
+                build(commands, vec![handset], &black, place);
+            }
         }
     }
     for carriers in mission.stretchers {

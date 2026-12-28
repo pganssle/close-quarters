@@ -127,7 +127,8 @@ pub enum Do {
     /// A line of conversation. Not repeated after a checkpoint is restored.
     Say(&'static str, &'static str),
     /// A line that Vale needs in order to act, so it is said every time, and
-    /// before anything that is still waiting to be said.
+    /// before anything that is still waiting to be said. Replaces
+    /// the previous one, if that has not been said yet.
     Call(&'static str, &'static str),
     /// Replaces the objective.
     Goal(&'static str, Goal),
@@ -140,7 +141,12 @@ pub enum Do {
     ShootOver(&'static str),
     /// At a place on the map, or in Vale's ear.
     Sound(&'static str, Option<At>),
-    /// Vale loses or regains the connection to dispatch.
+    /// Makes a sound over and over, so many seconds apart.
+    Repeat(&'static str, At, f32),
+    /// Ends that.
+    Hush,
+    /// Vale loses or regains the connection to dispatch, which cuts off
+    /// whoever is speaking.
     Radio(bool),
     /// From here on, failing leads back to this moment.
     Checkpoint,

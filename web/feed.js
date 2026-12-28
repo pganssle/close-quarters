@@ -41,11 +41,14 @@ const CAPTIONS = {
   gate: "Door opens",
   shutter: "Shutter rattles",
   taps: "Two taps",
+  ring: "Telephone rings",
+  static: "Static",
+  lift: "Someone picks up",
   wheels: "Wheels on paving",
   distant: "Distant explosion",
 };
 /** Sounds that come over the radio. */
-const RADIO = ["taps"];
+const RADIO = ["taps", "static"];
 /** The player's own sounds that are worth a caption; they made the others. */
 const OWN = ["reload", "click", "hurt", "inject"];
 const CAPTION_TIME = 2200;
