@@ -38,7 +38,9 @@ mod bone {
     /// Not a bone, but the middle of an eye.
     pub const EYE: usize = 16;
 }
+mod groom;
 pub mod motion;
+pub use groom::{Groom, wisps};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Item {
@@ -265,10 +267,10 @@ impl Kit {
             }
         }
         let mut feature = |i: usize, amount: f32| add(&mut person, &self.features[i], amount);
-        if look.face > 0 {
+        if (1..=7).contains(&look.face) {
             feature(
                 look.face as usize - 1,
-                if look.face <= 4 { 0.6 } else { 0.7 },
+                if look.face <= 4 { 0.46 } else { 0.48 },
             );
         }
         if look.nose > 0 {
@@ -278,6 +280,35 @@ impl Kit {
             feature(look.lips as usize + 11, 0.6);
         }
         align(&mut person, self.vertices);
+        // A few millimetres of difference in the cheek, chin and lip line
+        // are visible at this camera distance. Keep the eye sockets fixed.
+        let (cheeks, jaw, chin) = match look.face {
+            8 => (0.005, -0.004, 0.001),
+            9 => (-0.002, -0.003, 0.008),
+            10 => (0.003, -0.006, -0.004),
+            11 => (0.004, 0.005, -0.003),
+            _ => (0.0, 0.0, 0.0),
+        };
+        let bias =
+            (f32::from((look.face * 7 + look.nose * 3 + look.features) % 11) - 5.0) * 0.00032;
+        for v in &mut person[..self.vertices] {
+            if v.y < -0.145 || v.y > 0.065 || v.z < -0.025 {
+                continue;
+            }
+            let at = v.truncate();
+            let side = at.x.signum();
+            let cheek = mirrored(at, Vec2::new(0.049, -0.015), Vec2::new(0.019, 0.015));
+            let mandible = mirrored(at, Vec2::new(0.043, -0.073), Vec2::new(0.028, 0.031));
+            let mouth = bump(at, Vec2::new(0.0, -0.055), Vec2::new(0.032, 0.020));
+            let lower = smoothstep(-0.028, -0.096, v.y) * smoothstep(-0.145, -0.105, v.y);
+            let front = smoothstep(-0.025, 0.04, v.z);
+            let bridge = bump(at, Vec2::new(0.0, -0.012), Vec2::new(0.013, 0.022));
+            v.x += front
+                * (side * (cheeks * cheek + jaw * mandible)
+                    + bias * (0.8 * bridge - mouth + lower));
+            v.y += front * (bias * at.x * 48.0 * mouth - chin * lower);
+            v.z += front * (cheeks * cheek * 0.7 + bias * side * cheek);
+        }
         person
     }
 
@@ -420,16 +451,22 @@ impl Kit {
     }
 
     /// The part of the skin that grows a beard.
-    pub fn beard_skin(&self, style: u8) -> Cut {
-        Cut::new(&self.skin, |triangle| {
+    pub fn beard(&self, style: u8) -> Groom {
+        let cut = Cut::new(&self.skin, |triangle| {
             let grows = |v: &u16| beard_density(self.average[*v as usize], style) > 0.02;
             triangle.iter().any(grows)
-        })
+        });
+        let density = cut
+            .vertices
+            .iter()
+            .map(|&i| beard_density(self.average[i as usize], style))
+            .collect();
+        Groom::new(cut, density, &self.average, Some(style))
     }
 
     /// Where the skin around a hairstyle grows short hairs. Without them,
     /// the hair would end in a hard edge, like that of a wig.
-    pub fn hairline(&self, hair: Item, mesh: &[Vec3]) -> Hairline {
+    pub fn hairline(&self, hair: Item, mesh: &[Vec3]) -> Groom {
         let piece = &self.pieces[hair.index()];
         let strands = fit(piece, mesh);
         let near: Vec<Vec3> = piece
@@ -453,52 +490,52 @@ impl Kit {
                     .map(|p| p.distance_squared(mesh[v]))
                     .fold(f32::INFINITY, f32::min)
                     .sqrt();
-                density[v] = grows * smoothstep(0.015, 0.003, distance);
+                let under_fringe =
+                    matches!(hair, Item::Hair(1 | 5 | 6 | 7)) && self.average[v].z > 0.04;
+                let fade = if under_fringe { 0.010 } else { 0.015 };
+                density[v] = grows * smoothstep(fade, 0.003, distance);
             }
         }
         let cut = Cut::new(&self.skin, |triangle| {
             triangle.iter().any(|v| density[*v as usize] > 0.02)
         });
         let density = cut.vertices.iter().map(|v| density[*v as usize]).collect();
-        Hairline { cut, density }
-    }
-
-    pub fn short_hairs(&self, line: &Hairline, mesh: &[Vec3], color: Vec3) -> Shape {
-        const LAYERS: usize = 6;
-        const LENGTH: f32 = 0.005;
-        let base = line.cut.shape(|v| mesh[v as usize]);
-        let mut shape = Shape::default();
-        for layer in 0..LAYERS {
-            let out = (layer + 1) as f32 / LAYERS as f32;
-            let first = shape.positions.len() as u32;
-            for (i, corner) in line.cut.corners.iter().enumerate() {
-                let density = line.density[*corner as usize];
-                let normal = Vec3::from(base.normals[i]);
-                // Combed back.
-                let lean = Vec3::new(0.0, 0.5, -0.9) * out;
-                let grow = LENGTH * density * out;
-                let p = Vec3::from(base.positions[i]) + (normal * 0.6 + lean) * grow;
-                shape.positions.push((p + normal * 0.0002).to_array());
-                let [u, v] = base.uvs[i];
-                shape.uvs.push([u * 12.0, v * 28.5]);
-                shape.colors.push(
-                    (color * 0.75)
-                        .extend(density * (2.4 - out * 1.4))
-                        .to_array(),
-                );
-            }
-            shape.normals.extend_from_slice(&base.normals);
-            shape.tangents.extend_from_slice(&base.tangents);
-            shape.indices.extend(base.indices.iter().map(|i| i + first));
-        }
-        shape
+        Groom::new(cut, density, mesh, None)
     }
 
     /// An item as worn on the given mesh.
     pub fn worn(&self, item: Item, cut: &Cut, mesh: &[Vec3]) -> Shape {
         let piece = &self.pieces[item.index()];
         let scale = piece.scale(mesh);
-        cut.shape(|v| piece.place(v as usize, scale, mesh))
+        let mut result = cut.shape(|v| piece.place(v as usize, scale, mesh));
+        if let Item::Hair(style) = item {
+            // Use rest coordinates so highlights stay with the same locks
+            // and the fringe never falls back over the sighting eye.
+            let rest_scale = piece.scale(&self.average);
+            for (i, &corner) in cut.corners.iter().enumerate() {
+                let v = cut.vertices[corner as usize] as usize;
+                let p = piece.place(v, rest_scale, &self.average);
+                let at = &mut result.positions[i];
+                let front = smoothstep(0.02, 0.075, p.z);
+                if matches!(style, 5 | 6) {
+                    let fringe =
+                        front * smoothstep(0.08, 0.002, p.y) * smoothstep(-0.115, -0.036, p.y);
+                    // Gather the ends toward the temple instead of pushing
+                    // the whole side of the bob away from the skull.
+                    at[0] -= 0.043 * fringe * smoothstep(-0.088, -0.009, p.x);
+                    at[1] += 0.026 * fringe * smoothstep(-0.09, -0.04, p.x);
+                }
+                let high = smoothstep(-0.01, 0.085, p.y);
+                let part = 0.5 + 0.5 * (p.x * 158.0 + p.z * 127.0 + 0.6 * (p.y * 50.0).sin()).sin();
+                at[0] += high * 0.004 * (p.z * 39.0).cos();
+                at[1] += high * 0.0021 * part;
+                let base = 0.76 + 0.19 * high + 0.22 * part;
+                let tip = smoothstep(-0.028, -0.125, p.y);
+                let shade = base * (1.0 + 0.2 * tip);
+                result.colors[i] = [shade, shade, shade, 1.0];
+            }
+        }
+        result
     }
 
     pub fn skin(&self, cut: &Cut, mesh: &[Vec3], pose: &Expression) -> Shape {
@@ -510,42 +547,6 @@ impl Kit {
                 .extend(1.0)
                 .to_array()
         }));
-        shape
-    }
-
-    /// Layers of skin that each show a cross section of the hairs.
-    pub fn beard(&self, cut: &Cut, mesh: &[Vec3], style: u8, color: Vec3) -> Shape {
-        let base = cut.shape(|v| mesh[v as usize]);
-        let (layers, length) = [
-            (0, 0.0),
-            (2, 0.0008),
-            (10, 0.0055),
-            (10, 0.0060),
-            (10, 0.0050),
-            (14, 0.0130),
-        ][style as usize];
-        let mut shape = Shape::default();
-        for layer in 0..layers {
-            let out = (layer + 1) as f32 / layers as f32;
-            let first = shape.positions.len() as u32;
-            for (i, corner) in cut.corners.iter().enumerate() {
-                let place = self.average[cut.vertices[*corner as usize] as usize];
-                let density = beard_density(place, style);
-                let normal = Vec3::from(base.normals[i]);
-                let grow = length * density.sqrt() * out;
-                let p = Vec3::from(base.positions[i]) + normal * grow - Vec3::Y * grow * out * 0.9;
-                shape.positions.push(p.to_array());
-                let [u, v] = base.uvs[i];
-                shape.uvs.push([u * 12.0, v * 28.5]);
-                let shade = color * (0.6 + 0.5 * out);
-                shape
-                    .colors
-                    .push(shade.extend(density * (1.7 - out * 0.95)).to_array());
-            }
-            shape.normals.extend_from_slice(&base.normals);
-            shape.tangents.extend_from_slice(&base.tangents);
-            shape.indices.extend(base.indices.iter().map(|i| i + first));
-        }
         shape
     }
 
@@ -628,13 +629,6 @@ impl Piece {
         let w = self.weights[v];
         a * w.x + b * w.y + c * w.z + self.offsets[v] * scale
     }
-}
-
-/// The skin at the edge of a hairstyle.
-pub struct Hairline {
-    cut: Cut,
-    /// How much grows at each of the cut's vertices, 0..1.
-    density: Vec<f32>,
 }
 
 /// The part of a mesh that is drawn.
@@ -747,6 +741,15 @@ fn complexion(p: Vec3, pose: &Expression) -> Vec3 {
     let cheeks = mirrored(at, Vec2::new(0.043, -0.024), Vec2::new(0.024, 0.020));
     let nose = bump(at, Vec2::new(0.0, -0.022), Vec2::new(0.015, 0.013));
     let ears = smoothstep(0.066, 0.074, p.x.abs());
+    // Light blocked by the brows, the nose and the chin.
+    let under_brow = mirrored(at, Vec2::new(0.031, 0.018), Vec2::new(0.023, 0.012));
+    let under_nose = bump(at, Vec2::new(0.0, -0.033), Vec2::new(0.018, 0.006));
+    let under_chin = smoothstep(-0.092, -0.118, p.y) * smoothstep(-0.225, -0.14, p.y);
+    blend(
+        Vec3::new(0.62, 0.49, 0.45),
+        front * (0.7 * under_brow + under_nose) + 0.89 * under_chin,
+    );
+    blend(Vec3::new(1.04, 0.88, 0.84), front * (cheeks + 0.55 * nose));
     let rosy = Vec3::new(1.02, 0.60, 0.55);
     blend(
         rosy,
@@ -771,9 +774,15 @@ fn scalp(p: Vec3) -> f32 {
     let x = p.x.abs();
     let temples = smoothstep(0.045, 0.068, x);
     let back = smoothstep(-0.01, -0.05, p.z);
-    let lowest = 0.045 - temples * 0.045 - back * 0.07;
+    let peak = 0.006
+        * bump(
+            p.truncate(),
+            Vec2::new(-0.006, 0.056),
+            Vec2::new(0.017, 0.028),
+        );
+    let lowest = 0.054 - temples * 0.052 - back * 0.077 - peak + 0.0018 * (p.x * 230.0).sin();
     let ears = smoothstep(0.070, 0.076, x) * smoothstep(0.040, 0.030, p.y);
-    smoothstep(lowest, lowest + 0.015, p.y) * (1.0 - ears)
+    smoothstep(lowest, lowest + 0.018, p.y) * (1.0 - ears)
 }
 
 /// Where hair grows on an average face, 0..1.
@@ -789,7 +798,7 @@ fn beard_density(p: Vec3, style: u8) -> f32 {
     // The line from the sideburns down to the corners of the mouth.
     let cheek_line = -0.052 + smoothstep(0.034, 0.066, x) * 0.055;
     let jaw = smoothstep(cheek_line + 0.004, cheek_line - 0.006, at.y);
-    let throat = smoothstep(-0.128, -0.112, at.y + (0.06 - p.z).max(0.0) * 0.25);
+    let throat = smoothstep(-0.108, -0.088, at.y + (0.06 - p.z).max(0.0) * 0.25);
     let moustache = smoothstep(0.034, 0.026, x)
         * smoothstep(-0.0345, -0.0385, at.y + x * 0.12)
         * smoothstep(-0.064, -0.056, at.y);
@@ -850,7 +859,15 @@ pub fn eyeball(pupil: f32, blood: f32) -> Shape {
                 .push([0.5 + 0.5 * out * cos, 0.5 - 0.5 * out * sin]);
             let color = if angle > IRIS { red } else { Vec3::ONE };
             // Lids and lashes keep light from the upper part.
-            let shade = 1.0 - 0.45 * smoothstep(0.25, 0.75, dir.y);
+            let lid = 1.0 - 0.62 * smoothstep(-0.08, 0.55, dir.y);
+            let rim = 1.0
+                - 0.42
+                    * bump(
+                        Vec2::new(angle, 0.0),
+                        Vec2::new(IRIS, 0.0),
+                        Vec2::splat(0.075),
+                    );
+            let shade = lid * rim * if angle > IRIS { 0.68 } else { 0.83 };
             shape.colors.push((color * shade).extend(1.0).to_array());
             if ring > 0 && i > 0 {
                 let here = (ring * (AROUND + 1) + i) as u32;
@@ -976,6 +993,81 @@ mod tests {
         }
         assert!(beard_density(Vec3::new(0.0, -0.09, 0.09), 4) > 0.9);
         assert!(beard_density(Vec3::new(0.0, -0.09, 0.09), 2) < 0.05);
+    }
+
+    #[test]
+    fn profiles_change_the_silhouette_without_moving_the_eyes() {
+        let kit = kit();
+        let base = Look {
+            face: 0,
+            ..Look::random(9)
+        };
+        let original = kit.person(&base);
+        for face in 8..=11 {
+            let look = Look { face, ..base };
+            assert_eq!(Look::from_bytes(look.to_bytes()), look);
+            let mesh = kit.person(&look);
+            for left in [true, false] {
+                assert_eq!(kit.eye(&mesh, left), kit.eye(&original, left));
+            }
+            assert!(
+                mesh.iter()
+                    .zip(&original)
+                    .any(|(a, b)| a.distance(*b) > 0.002)
+            );
+        }
+    }
+
+    fn check_groom(shape: &Shape) {
+        let count = shape.positions.len();
+        assert!(count > 0);
+        assert_eq!(shape.uvs.len(), count);
+        assert_eq!(shape.normals.len(), count);
+        assert_eq!(shape.colors.len(), count);
+        assert_eq!(shape.tangents.len(), count);
+        assert!(shape.indices.iter().all(|&i| (i as usize) < count));
+        assert!(shape.positions.iter().flatten().all(|p| p.is_finite()));
+    }
+
+    #[test]
+    fn beard_roots_follow_expressions_without_resampling() {
+        let kit = kit();
+        let look = Look::random(5);
+        let rest = kit.person(&look);
+        let mut moved = Vec::new();
+        kit.express(
+            &rest,
+            &Expression {
+                mouth_open: 0.9,
+                head: Vec3::Y * 0.15,
+                ..Expression::default()
+            },
+            &mut moved,
+        );
+        for style in 1..=5 {
+            let groom = kit.beard(style);
+            let before = groom.draw(&rest, look.hair_rgb());
+            let after = groom.draw(&moved, look.hair_rgb());
+            check_groom(&after);
+            assert_eq!(before.indices, after.indices);
+            assert_eq!(before.colors, after.colors);
+            assert_ne!(before.positions, after.positions);
+            assert!(groom.distant(&rest, look.hair_rgb()).positions.len() < before.positions.len());
+        }
+    }
+
+    #[test]
+    fn long_cuts_have_repeatable_fine_strands() {
+        let kit = kit();
+        let person = kit.person(&Look::random(12));
+        for style in 5..HAIRSTYLES {
+            let item = Item::Hair(style);
+            let cut = kit.worn(item, &kit.cut(item, -0.62), &person);
+            let hair = wisps(&cut, style, Vec3::ONE);
+            let other = wisps(&cut, style, Vec3::ONE);
+            check_groom(&hair);
+            assert_eq!(hair.positions, other.positions);
+        }
     }
 
     #[test]

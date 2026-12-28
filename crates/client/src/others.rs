@@ -104,7 +104,7 @@ impl Other {
                 14.0
             })
         .exp();
-        m.hit *= (-dt * 9.0).exp();
+        m.hit *= (-dt * 6.4).exp();
         m.fall = if view.alive() {
             0.0
         } else {
@@ -256,7 +256,9 @@ pub fn update(
             }
             (cut, shape)
         } else {
-            let cut = kit.bare_skin(outfit, all, true);
+            // All outfits cover the shins. Omit the skin there so it cannot
+            // poke through the cuffs as the ankles flex.
+            let cut = kit.bare_skin(outfit, -0.96, true);
             let shape = kit.skin(&cut, &rest, &malice);
             (cut, shape)
         };
@@ -285,17 +287,11 @@ pub fn update(
     if let Some(hair) = hair_of(&look) {
         parts.push((kit.worn(hair, &kit.cut(hair, all), &rest), &fabric.hair));
         let line = kit.hairline(hair, &rest);
-        parts.push((
-            kit.short_hairs(&line, &rest, look.hair_rgb()),
-            &fabric.hairline,
-        ));
+        parts.push((line.distant(&rest, look.hair_rgb()), &fabric.hairline));
     }
     if look.beard > 0 {
-        let cut = kit.beard_skin(look.beard);
-        parts.push((
-            kit.beard(&cut, &rest, look.beard, look.hair_rgb()),
-            &fabric.beard,
-        ));
+        let cut = kit.beard(look.beard);
+        parts.push((cut.distant(&rest, look.hair_rgb()), &fabric.beard));
     }
     for (shape, material) in parts {
         if !shape.positions.is_empty() {

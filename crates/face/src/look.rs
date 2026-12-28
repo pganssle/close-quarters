@@ -118,6 +118,10 @@ impl Look {
                 "Full",
                 "Gaunt",
                 "Strong jaw",
+                "High cheekbones",
+                "Long",
+                "Heart-shaped",
+                "Broad",
             ]),
         ),
         choice(
@@ -245,7 +249,7 @@ impl Look {
             sex,
             age,
             features,
-            face: pick(&[0, 1, 2, 3, 4, 5, 6, 7]),
+            face: pick(&[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]),
             nose: pick(&[0, 0, 1, 2, 3, 4, 5]),
             lips: pick(&[0, 0, 1, 2]),
             skin,
@@ -260,7 +264,6 @@ impl Look {
                 pick(&[0, 3, 5])
             },
             hair: if feminine {
-                // Not the bob, which hides an eye. That is a handicap to choose.
                 pick(&[1, 5, 7, 8, 9, 10])
             } else {
                 pick(&[0, 1, 2, 3, 4, 5])
