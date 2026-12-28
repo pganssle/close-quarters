@@ -207,3 +207,60 @@ canvas { display: block; outline: none; }
 #credits ul { margin: 0 0 14px; padding: 0; list-style: none; }
 #credits li { margin-bottom: 5px; }
 #credits a { display: block; color: inherit; font-weight: 700; }
+
+/* Phones and tablets, held sideways. */
+html:not(.touching) .touch-only, .touching .mouse-only { display: none !important; }
+#sideways { display: none; }
+#picture { width: 100%; height: 100%; transform-origin: 0 0; }
+.touching body { touch-action: manipulation; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.touching {
+  --left: max(16px, env(safe-area-inset-left)); --right: max(16px, env(safe-area-inset-right));
+  --below: max(14px, env(safe-area-inset-bottom));
+}
+.touching :is(#menu, .panel) { max-height: 100dvh; overflow-y: auto; overscroll-behavior: contain; }
+.touching #menu { padding: 24px 24px 24px var(--left); width: min(calc(340px + var(--left)), 100vw); }
+.touching #invite { left: var(--left); width: 290px; padding: 12px 16px; }
+#touch { inset: 0; }
+#touch :is(#stick, #look) { position: absolute; top: 0; bottom: 0; pointer-events: auto; touch-action: none; }
+#stick { left: 0; width: 45%; }
+#look { right: 0; width: 55%; }
+#stick b, #stick i { position: absolute; border-radius: 50%; }
+#stick b { left: -46px; top: -46px; width: 92px; height: 92px; border: 2px solid #e6eef066; opacity: .4; translate: calc(var(--left) + 66px) calc(100dvh - var(--below) - 66px); }
+#stick.held b { opacity: 1; }
+#stick i { left: 22px; top: 22px; width: 44px; height: 44px; background: #e6eef080; }
+#stick.running i { background: var(--accent); }
+#touch button { pointer-events: auto; touch-action: none; border: 1px solid #e6eef04d; background: #0b1114a6; color: var(--ink);
+  font: inherit; font-size: 1.05rem; line-height: 1.05; }
+#touch button:active, #touch button[aria-pressed=true] { background: #e6eef0; color: var(--dark); }
+#touch button:disabled { opacity: .35; }
+#thumb { position: absolute; right: var(--right); bottom: var(--below); display: grid; gap: 8px; align-items: end;
+  grid-template-columns: 60px 60px 80px; }
+#thumb button { height: 60px; padding: 0; border-radius: 30px; }
+#thumb #touch-fire { height: 80px; border-radius: 40px; border-color: var(--accent); font-size: 1.3rem; font-weight: 700; }
+#thumb [data-press=reload] { width: 60px; justify-self: center; }
+#touch-menu { position: absolute; top: 12px; right: calc(var(--right) + 108px); height: 40px; padding: 0 14px; border-radius: 20px; }
+.touching #clock { top: 12px; z-index: 1; padding: 6px 12px; pointer-events: auto; font-size: 1.3rem; }
+.touching #camera { top: 10px; left: var(--left); }
+.touching #patient { font-size: 1.3rem; }
+.touching :is(#casualty, #place, #recording, #rounds, #slots, #packs) { display: none; }
+.touching #objective { margin-top: 58px; font-size: 1.1rem; max-width: 30vw; }
+.touching #vitals { top: 36px; bottom: auto; left: var(--left); width: 190px; }
+.touching #ecg { display: none; }
+.touching #health { font-size: 1.7rem; }
+.touching #radar { top: 10px; right: var(--right); width: 98px; height: 98px; }
+.touching #arms { top: 112px; bottom: auto; right: var(--right); width: 220px; }
+.touching #loaded { font-size: 1.7rem; }
+.touching #reserve { font-size: 1.1rem; }
+.touching #arms.control #weapon { font-size: 1.2rem; }
+.touching #feed { top: 58px; right: calc(var(--right) + 112px); font-size: .9rem; }
+.touching #speech { left: 44%; bottom: var(--below); max-width: 34vw; font-size: 1.1rem; }
+.touching #speaker { font-size: .9rem; }
+.touching :is(#captions, .campaign #captions) { left: 0; right: 0; bottom: 92px; text-align: center; }
+.touching :is(#captions, .campaign #captions) li { margin-left: auto; font-size: .9rem; }
+.touching .campaign #announcement { top: 150px; left: var(--left); }
+.touching #link-title { font-size: 1.9rem; }
+.touching #unlocked { bottom: 30px; left: auto; right: var(--right); translate: none; }
+@media (orientation: portrait) {
+  .touching #hud:not([hidden]) ~ #sideways { position: fixed; inset: 0; z-index: 2; display: grid; place-items: center;
+    background: var(--dark); font-size: 1.8rem; font-weight: 700; text-align: center; }
+}

@@ -35,7 +35,7 @@ cp web/index.html web/icon.svg web/laurel.svg target/dist/
 # are joined into one, and the WebAssembly becomes compressed text.
 {
     echo '"use strict"; (() => {'
-    sed -E '/^import .* from "\.\/.*";$/d; s/^export //' web/link.js web/avatar.js web/feed.js web/peers.js web/shell.js
+    sed -E '/^import .* from "\.\/.*";$/d; s/^export //' web/link.js web/avatar.js web/feed.js web/peers.js web/touch.js web/shell.js
     echo '})();'
 } > target/dist/page.js
 {

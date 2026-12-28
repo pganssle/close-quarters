@@ -5,6 +5,7 @@ import { fromCode, toCode } from "./avatar.js";
 import { Feed, slug } from "./feed.js";
 import { decode } from "./link.js";
 import { Hosting, Joining } from "./peers.js";
+import { Resolution, Touch } from "./touch.js";
 
 /** Set once the game has loaded: runs a match. See crates/client/src/host.rs. */
 let Host = null;
@@ -296,6 +297,8 @@ window.shell = (() => {
     net.stop();
     sound.hush();
     if (document.pointerLockElement) document.exitPointerLock();
+    letGo();
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
     // An invite works once, so what is left is to start a game of one's own.
     invited = null;
     history.replaceState(null, "", location.pathname + location.search);
@@ -442,7 +445,12 @@ window.shell = (() => {
   let paused = false;
 
   const playing = () => $("menu").hidden;
+  const touching = matchMedia("(hover: none) and (pointer: coarse)").matches;
+  /** Whether the thumbs are in control, on a screen without a mouse. */
+  let thumbs = false;
+  const inControl = () => thumbs || document.pointerLockElement === canvas;
   function capture() {
+    if (touching) return takeOver();
     // Rejected when asked too soon after Esc. The next click tries again.
     canvas.requestPointerLock()?.catch?.(() => {});
   }
@@ -454,13 +462,97 @@ window.shell = (() => {
   });
   /** Offers what the player can do while the mouse is free. */
   function showControls() {
-    const free = playing() && document.pointerLockElement !== canvas;
+    const free = playing() && !inControl();
+    $("touch").hidden = !playing() || !thumbs;
     $("unlocked").hidden = !free;
     $("invite").hidden = !free || !net.hosting();
     const match = net.running() === null ? "Leave match" : "End match";
     const story = net.running() === "tutorial" || net.running()?.mission !== undefined;
     $("leave").textContent = story ? "Main menu" : match;
   }
+
+  // Phones and tablets
+  let ducking = false;
+  let scoring = false;
+  const touch = new Touch({
+    stick: $("stick"),
+    look: $("look"),
+    fire: $("touch-fire"),
+    buttons: document.querySelectorAll("#touch [data-press]"),
+    turn: (pixels) => (turned -= pixels * 0.0065 * Number($("sensitivity").value)),
+    press(name) {
+      if (name === "fire") clicked = true;
+      if (name === "reload") reload = true;
+      if (name === "jump") jump = true;
+      if (name === "heal") heal = true;
+      if (name === "duck") duck(!ducking);
+      if (name === "weapon") changeWeapon(1);
+      if (name === "menu") letGo();
+      // Standing up is part of jumping and running.
+      if (name === "jump") duck(false);
+    },
+  });
+  function duck(down) {
+    ducking = down;
+    $("touch-duck").setAttribute("aria-pressed", down);
+  }
+  const upright = matchMedia("(orientation: portrait)");
+  let awake = null;
+  function takeOver() {
+    sound.unlock();
+    thumbs = true;
+    paused = upright.matches;
+    showControls();
+    // Not every phone can do these, and the game works without them.
+    const whole = document.documentElement.requestFullscreen?.({ navigationUI: "hide" });
+    whole?.then(() => screen.orientation.lock("landscape")).catch(() => {});
+    navigator.wakeLock?.request("screen").then((lock) => (awake = lock), () => {});
+  }
+  function letGo() {
+    if (!touching) return;
+    thumbs = false;
+    paused = true;
+    scoring = false;
+    duck(false);
+    touch.release();
+    awake?.release().catch(() => {});
+    awake = null;
+    showControls();
+  }
+  if (touching) {
+    document.documentElement.classList.add("touching");
+    $("take").textContent = "Tap to take control";
+    upright.addEventListener("change", () => {
+      touch.release();
+      if (thumbs) paused = upright.matches;
+    });
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) return;
+      if (playing()) letGo();
+      sound.suspend();
+    });
+    $("clock").addEventListener("click", () => {
+      scoring = !scoring;
+      showScores();
+    });
+  }
+  /** Known once the game has settled on the size of its picture. */
+  let resolution = null;
+  let drawn = 0;
+  function applyResolution() {
+    // The canvas gets fewer pixels, and the browser stretches them.
+    const { share } = resolution;
+    $("picture").style.width = $("picture").style.height = `${share * 100}%`;
+    $("picture").style.transform = `scale(${1 / share})`;
+  }
+  function adjustResolution(seconds) {
+    if (resolution === null) {
+      if (++drawn < 20) return;
+      resolution = new Resolution(canvas.width / canvas.clientWidth);
+      applyResolution();
+    } else if (thumbs && resolution.frame(seconds)) applyResolution();
+  }
+
   document.addEventListener("mousemove", (event) => {
     if (document.pointerLockElement === canvas) {
       turned -= event.movementX * 0.0022 * Number($("sensitivity").value);
@@ -468,7 +560,9 @@ window.shell = (() => {
   });
   document.addEventListener("mousedown", (event) => {
     if (!playing() || event.target.closest(".panel, button")) return;
-    if (document.pointerLockElement !== canvas) return capture();
+    if (!inControl()) return capture();
+    // Browsers imitate a mouse after a tap.
+    if (touching) return;
     if (event.button === 0) firing = clicked = true;
   });
   document.addEventListener("mouseup", (event) => {
@@ -478,8 +572,9 @@ window.shell = (() => {
     if (playing() && !event.target.closest(".panel")) event.preventDefault();
   });
   document.addEventListener("wheel", (event) => {
-    if (!playing() || event.deltaY === 0) return;
-    const step = event.deltaY > 0 ? 1 : 3;
+    if (playing() && event.deltaY !== 0) changeWeapon(event.deltaY > 0 ? 1 : 3);
+  });
+  function changeWeapon(step) {
     for (let i = 1, at = heldWeapon; i < 4; i++) {
       at = (at + step) % 4;
       if (owned[at]) {
@@ -487,7 +582,7 @@ window.shell = (() => {
         break;
       }
     }
-  });
+  }
   document.addEventListener("keydown", (event) => {
     if (!playing() || event.ctrlKey || event.metaKey || event.altKey) return;
     if (event.target.closest(".panel")) return;
@@ -517,16 +612,17 @@ window.shell = (() => {
   function takeControls() {
     const now = performance.now();
     const seconds = Math.min(0.1, (now - lastTake) / 1000);
+    if (touching) adjustResolution((now - lastTake) / 1000);
     lastTake = now;
     const axis = (plus, minus) =>
       plus.some((k) => held.has(k)) - minus.some((k) => held.has(k));
     const controls = {
-      x: axis(["KeyD"], ["KeyA"]),
-      y: axis(FORWARD, ["KeyS", "ArrowDown"]),
+      x: axis(["KeyD"], ["KeyA"]) + touch.walk.x,
+      y: axis(FORWARD, ["KeyS", "ArrowDown"]) + touch.walk.y,
       turn: turned + axis(["ArrowLeft"], ["ArrowRight"]) * seconds * 2.2,
-      sprint: running && FORWARD.some((key) => held.has(key)),
-      duck: held.has("ShiftLeft") || held.has("ShiftRight"),
-      fire: firing || clicked,
+      sprint: touch.walk.sprint || (running && FORWARD.some((key) => held.has(key))),
+      duck: ducking || held.has("ShiftLeft") || held.has("ShiftRight"),
+      fire: firing || clicked || touch.firing,
       reload,
       jump: jump || held.has("Space"),
       heal,
@@ -712,6 +808,9 @@ window.shell = (() => {
     [...$("rounds").children].forEach((round, i) => round.classList.toggle("spent", i >= state.loaded));
     text("packs", `H Med pack × ${state.medpacks}`);
     $("packs").classList.toggle("none", state.medpacks === 0);
+    text("touch-heal", `Heal × ${state.medpacks}`);
+    $("touch-heal").disabled = state.medpacks === 0;
+    text("touch-fire", armed ? "Fire" : "Use");
     if ($("slots").children.length !== state.weapons.length) {
       $("slots").replaceChildren(...state.weapons.map((w, i) => {
         const item = document.createElement("li");
@@ -787,7 +886,7 @@ window.shell = (() => {
 
   function showScores() {
     const over = latest?.intermission ?? false;
-    const show = playing() && latest !== null && (over || (held.has("Tab") && !latest.tutorial && latest.mission === null));
+    const show = playing() && latest !== null && (over || ((scoring || held.has("Tab")) && !latest.tutorial && latest.mission === null));
     $("scores").hidden = !show;
     if (!show) return;
     const winner = latest.players[0];
@@ -874,6 +973,9 @@ window.shell = (() => {
       for (const node of air) node.start();
     }
 
+    function suspend() {
+      context?.suspend();
+    }
     function unlock() {
       if (context) return void context.resume();
       context = new AudioContext();
@@ -1079,7 +1181,7 @@ window.shell = (() => {
     }
 
     return {
-      unlock,
+      unlock, suspend,
       place,
       /** `who` is "man" or "woman", for the sounds that people make. */
       play(name, left, ahead, volume, who = "man") {

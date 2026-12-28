@@ -35,6 +35,12 @@ contain spoilers. The missions themselves are data, in
 Fight your friends or take on bots in Warehouse, Garden and Rooftops.
 The entire match runs in the host's browser. There is no game server.
 
+## Phones and tablets
+
+Hold the phone sideways. The left thumb walks and the right one turns, and
+there are buttons for the rest. The campaign pauses when you switch apps. A
+match that you host stops for everyone, so it is better to host on a computer.
+
 ## Run it
 
     ./build.sh            # optimised build into dist/
