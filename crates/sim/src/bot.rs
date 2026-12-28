@@ -52,6 +52,17 @@ pub struct Senses<'a> {
 }
 
 impl Brain {
+    /// Goes somewhere, unless there is someone to fight.
+    pub fn seek(&mut self, goal: Vec2) {
+        if self.target.is_none() {
+            self.goal = Some(goal);
+        }
+    }
+
+    pub fn has_target(&self) -> bool {
+        self.target.is_some()
+    }
+
     pub fn think(&mut self, s: &Senses, rng: &mut Rng, dt: f32) -> Input {
         self.sway += dt * 1.7;
         if let Some(noise) = s.noise

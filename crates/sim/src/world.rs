@@ -12,6 +12,9 @@ use crate::{
     weapon::{Slot, Weapon},
 };
 use glam::Vec2;
+use stage::Stage;
+
+mod stage;
 
 const WALK_SPEED: f32 = 3.6;
 const SPRINT_FACTOR: f32 = 1.6;
@@ -146,6 +149,8 @@ pub struct World {
     rng: Rng,
     /// Progress through the tutorial, when that is what is being played.
     tutorial: Option<Progress>,
+    /// The mission of the campaign that is being played, if any.
+    stage: Option<Box<Stage>>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -159,10 +164,11 @@ impl World {
     pub fn new(config: Config) -> Self {
         let map = Map::load(config.first_map);
         let is_tutorial = config.first_map == Map::TUTORIAL;
+        let stage = map.mission.map(|mission| Box::new(Stage::new(mission)));
         let mut world = Self {
             config,
-            map_index: if is_tutorial {
-                Map::TUTORIAL
+            map_index: if is_tutorial || stage.is_some() {
+                config.first_map
             } else {
                 config.first_map % Map::COUNT
             },
@@ -179,6 +185,7 @@ impl World {
             intermission: false,
             events: Vec::new(),
             rng: Rng::new(config.seed),
+            stage,
         };
         if is_tutorial {
             world.place_actors();
@@ -197,7 +204,8 @@ impl World {
     }
 
     pub fn join(&mut self, name: &str, look: Look) -> PlayerId {
-        let id = self.add(clean_name(name), look, None);
+        let patient = self.stage.as_ref().map(|stage| stage.patient_name());
+        let id = self.add(clean_name(patient.unwrap_or(name)), look, None);
         for p in &mut self.players {
             if p.actor == Some(Actor::Double) {
                 p.look = look;
@@ -245,6 +253,9 @@ impl World {
         if self.intermission {
             return;
         }
+        if !self.on_stage(dt) {
+            return;
+        }
         self.think(dt);
         for p in self.players.iter_mut().filter(|p| p.brain.is_none()) {
             p.input_age += dt;
@@ -260,7 +271,9 @@ impl World {
                 self.walk(i, dt);
                 self.heal(i, dt);
                 self.handle_weapon(i, dt);
-                self.collect(i);
+                if !matches!(self.players[i].actor, Some(Actor::Cast(_))) {
+                    self.collect(i);
+                }
             } else if self.players[i].actor.is_none() {
                 self.players[i].respawn -= dt;
                 if self.players[i].respawn <= 0.0 {
@@ -277,6 +290,7 @@ impl World {
         if self.tutorial.is_some() {
             self.direct();
         }
+        self.direct_stage(dt);
     }
 
     /// Removes and returns everything that happened since the last call.
@@ -319,11 +333,14 @@ impl World {
                 reloading: own
                     .reload_left
                     .map(|left| 1.0 - left / own.weapon.spec().reload),
-                respawn: (!own.alive()).then_some(own.respawn.max(0.0)),
+                respawn: self
+                    .stage_restart()
+                    .or((!own.alive()).then_some(own.respawn.max(0.0))),
                 sprint: own.sprint,
                 medpacks: own.medpacks,
                 healing: own.heal_left.map(|left| 1.0 - left / HEAL_TIME),
             },
+            scene: self.scene(),
         })
     }
 
@@ -367,7 +384,7 @@ impl World {
     }
 
     fn balance_bots(&mut self) {
-        if self.tutorial.is_some() {
+        if self.tutorial.is_some() || self.stage.is_some() {
             return;
         }
         while self.players.len() > self.config.fill_to {
@@ -466,13 +483,7 @@ impl World {
                 progress.finished = true;
                 self.events.push(Event::Finished { who: p.id });
             }
-            // Nobody should get stuck because they missed too often.
-            for weapon in Weapon::ALL {
-                let slot = &mut p.slots[weapon.index()];
-                if slot.owned && slot.reserve == 0 {
-                    slot.reserve = weapon.spec().magazine;
-                }
-            }
+            p.keep_supplied();
         }
     }
 
@@ -480,6 +491,10 @@ impl World {
     fn spawn(&mut self, i: usize) {
         if let Some(progress) = self.tutorial {
             self.spawn_in_tutorial(i, progress.checkpoint);
+            return;
+        }
+        if let Some(mission) = self.map.mission {
+            self.spawn_on_stage(i, mission);
             return;
         }
         let danger = |spawn: &Vec2| {
@@ -543,6 +558,11 @@ impl World {
     }
 
     fn think(&mut self, dt: f32) {
+        if let Some(mut stage) = self.stage.take() {
+            self.think_on_stage(&mut stage, dt);
+            self.stage = Some(stage);
+            return;
+        }
         let visitor = self
             .players
             .iter()
@@ -794,13 +814,20 @@ impl World {
         self.players
             .iter()
             .enumerate()
-            .filter(move |(j, p)| *j != i && p.alive())
+            .filter(move |(j, p)| *j != i && p.alive() && self.may_hurt(i, *j))
             .map(|(j, p)| (j, p.stand()))
     }
 
+    fn may_hurt(&self, shooter: usize, victim: usize) -> bool {
+        let (shooter, victim) = (&self.players[shooter], &self.players[victim]);
+        (self.stage.as_ref()).is_none_or(|stage| stage.may_hurt(shooter, victim))
+    }
+
     fn hurt(&mut self, victim: usize, attacker: usize, damage: f32, weapon: Weapon) {
+        let mercy = self.map.mission.map_or(1.0, |mission| mission.mercy);
         let (by, from) = (self.players[attacker].id, self.players[attacker].pos);
         let p = &mut self.players[victim];
+        let damage = damage * if p.actor.is_none() { mercy } else { 1.0 };
         p.health = (p.health - damage).max(0.0);
         // The pack is not used up, but it has to be done over.
         p.heal_left = None;

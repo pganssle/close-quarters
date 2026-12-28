@@ -29,7 +29,7 @@ pub fn act(actor: Actor, map: &Map, pos: Vec2, yaw: f32, visitor: Option<Vec2>, 
         return still;
     };
     match actor {
-        Actor::Still | Actor::Fighter => Input {
+        Actor::Still | Actor::Fighter | Actor::Cast(_) => Input {
             yaw: if map.can_see(pos, visitor) {
                 turn_to(visitor)
             } else {
@@ -83,10 +83,7 @@ fn home(map: &Map) -> glam::IVec2 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        ClientMsg, Event, Host, ServerMsg, Snapshot, Weapon, map::tile_center, protocol,
-        world::on_target,
-    };
+    use crate::{Event, Host, Weapon, map::tile_center, playtest::Player};
     use glam::IVec2;
 
     /// The middle of the tile before a gate, seen from the west.
@@ -94,105 +91,24 @@ mod tests {
         tile_center(gate - IVec2::X)
     }
 
-    /// Plays the tutorial through the same messages as a browser.
-    struct Player {
-        host: Host,
-        map: Map,
-        me: u16,
-        now: Snapshot,
-        events: Vec<Event>,
+    fn start() -> Player {
+        Player::new(Host::tutorial(4))
     }
 
     impl Player {
-        fn new() -> Self {
-            let mut host = Host::tutorial(4);
-            // The page may take a moment to join.
-            host.advance(0.2);
-            let join = ClientMsg::Join {
-                version: protocol::VERSION,
-                name: "Ann".into(),
-                look: [77; 14],
-            };
-            host.receive(0, &protocol::encode(&join));
-            let mut messages = host.advance(0.1).into_iter();
-            let mut next = || protocol::decode(&messages.next().unwrap().1).unwrap();
-            let ServerMsg::Welcome { you } = next() else {
-                panic!("not welcomed")
-            };
-            let ServerMsg::MatchStarted { map } = next() else {
-                panic!("no map")
-            };
-            let ServerMsg::Snapshot(now) = next() else {
-                panic!("no snapshot")
-            };
-            Self {
-                host,
-                map: Map::load(map),
-                me: you,
-                events: now.events.clone(),
-                now,
-            }
-        }
-
-        fn me(&self) -> &crate::PlayerView {
-            self.now.players.iter().find(|p| p.id == self.me).unwrap()
-        }
-
-        fn act(&mut self, input: Input) {
-            self.host
-                .receive(0, &protocol::encode(&ClientMsg::Input(input)));
-            for (_, bytes) in self.host.advance(1.0 / 30.0) {
-                if let ServerMsg::Snapshot(now) = protocol::decode(&bytes).unwrap() {
-                    self.events.extend(now.events.iter().cloned());
-                    self.now = now;
-                }
-            }
-            for (i, open) in self.now.gates.clone().into_iter().enumerate() {
-                if open {
-                    self.map.open_gate(i);
-                }
-            }
-        }
-
-        fn walk_to(&mut self, goal: Vec2) {
-            let pos = self.me().pos;
-            let next = self.map.next_step(pos, goal).unwrap_or(goal);
-            self.act(Input {
-                walk: Vec2::Y,
-                yaw: yaw_towards(next - pos),
-                ..Input::default()
-            });
-        }
-
         /// One decision of a player who knows what to do.
         fn play(&mut self) {
             let (pos, weapon) = (self.me().pos, self.me().weapon);
             if !self.me().alive() {
                 return self.act(Input::default());
             }
-            let enemy = self
-                .now
-                .players
-                .iter()
-                .filter(|p| p.id != self.me && p.alive() && self.map.can_see(pos, p.pos))
-                .map(crate::PlayerView::stand)
-                .min_by(|a, b| a.pos.distance(pos).total_cmp(&b.pos.distance(pos)));
+            let enemy = self.enemy();
             let gate = self.now.gates.iter().rposition(|open| *open).unwrap();
             let exit = tile_center(self.map.gates[gate] + IVec2::X * 2);
-            if let Some(at) = enemy {
-                let yaw = yaw_towards(at.pos - pos);
-                if on_target(&self.map, &self.me().stand(), yaw, &at, weapon) {
-                    self.act(Input {
-                        yaw,
-                        fire: true,
-                        ..Input::default()
-                    });
-                    // Let go of the trigger, for weapons that need it.
-                    return self.act(Input {
-                        yaw,
-                        ..Input::default()
-                    });
-                }
+            if let Some(at) = enemy
+                && self.shoot(at)
+            {
+                return;
             }
             if pos.x < exit.x - 0.5 {
                 self.walk_to(exit);
@@ -202,15 +118,11 @@ mod tests {
                 self.walk_to(before(self.map.gates[gate + 1]));
             }
         }
-
-        fn finished(&self) -> bool {
-            self.events.contains(&Event::Finished { who: self.me })
-        }
     }
 
     #[test]
     fn the_player_starts_with_the_exit_at_their_back_and_only_a_knife() {
-        let player = Player::new();
+        let player = start();
         let gate = tile_center(player.map.gates[0]);
         assert!(bearing(player.me().pos, player.me().yaw, gate).abs() > 3.0);
         assert!(player.now.gates[0] && !player.now.gates[1]);
@@ -220,7 +132,7 @@ mod tests {
 
     #[test]
     fn walking_backwards_leads_out_of_the_first_room() {
-        let mut player = Player::new();
+        let mut player = start();
         let yaw = player.me().yaw;
         for _ in 0..60 {
             player.act(Input {
@@ -234,7 +146,7 @@ mod tests {
 
     #[test]
     fn the_tutorial_can_be_completed() {
-        let mut player = Player::new();
+        let mut player = start();
         let mut steps = 0;
         while !player.finished() {
             player.play();
@@ -248,7 +160,7 @@ mod tests {
 
     #[test]
     fn only_the_fighter_hurts_the_player() {
-        let mut player = Player::new();
+        let mut player = start();
         while !player.finished() {
             player.play();
         }
@@ -269,7 +181,7 @@ mod tests {
 
     #[test]
     fn the_double_has_the_players_face_and_follows_without_attacking() {
-        let mut player = Player::new();
+        let mut player = start();
         // Play up to the last hall, then stop fighting.
         while !player.now.gates[5] {
             player.play();
@@ -292,7 +204,7 @@ mod tests {
 
     #[test]
     fn dying_leads_back_to_the_last_gate_with_the_weapons_kept() {
-        let mut player = Player::new();
+        let mut player = start();
         while !player.now.gates[4] {
             player.play();
         }

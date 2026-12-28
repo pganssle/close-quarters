@@ -71,6 +71,24 @@ pub struct Snapshot {
     pub events: Vec<Event>,
     /// Details only the receiving player gets.
     pub own: Own,
+    /// Only in the campaign.
+    pub scene: Option<Scene>,
+}
+
+/// How a mission of the campaign stands.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Scene {
+    pub objective: String,
+    /// Where the objective is.
+    pub goal: Option<Vec2>,
+    pub friends: Vec<PlayerId>,
+    /// Friends who shoot at the player against their will.
+    pub captives: Vec<PlayerId>,
+    /// Whether dispatch can be reached.
+    pub radio: bool,
+    /// Why the last checkpoint is about to be restored, if there is more to
+    /// say than that the player died.
+    pub failure: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -152,10 +170,23 @@ pub enum Event {
         by: PlayerId,
         index: usize,
     },
-    /// Reached the end of the tutorial.
+    /// Reached the end of the tutorial or of a mission.
     Finished {
         who: PlayerId,
     },
+    /// Someone speaks. Shown for a number of seconds.
+    Said {
+        speaker: String,
+        text: String,
+        seconds: f32,
+    },
+    /// A sound that nothing else explains, in the player's ear or somewhere.
+    Sound {
+        name: String,
+        at: Option<Vec2>,
+    },
+    /// Failing leads back to here from now on.
+    Checkpoint,
     /// Walked into something hard enough to notice.
     Bump {
         by: PlayerId,

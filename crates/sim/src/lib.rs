@@ -7,8 +7,11 @@
 //! increases counter-clockwise seen from above, so turning left adds yaw.
 
 pub mod bot;
+pub mod campaign;
 pub mod host;
 pub mod map;
+#[cfg(test)]
+mod playtest;
 pub mod protocol;
 pub mod rng;
 mod tutorial;

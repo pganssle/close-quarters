@@ -51,6 +51,16 @@ impl Host {
         })
     }
 
+    /// Runs a mission of the campaign, counting from zero.
+    pub fn mission(number: usize, seed: u64) -> Self {
+        Self::new(Config {
+            fill_to: 0,
+            match_seconds: f32::INFINITY,
+            first_map: crate::Map::CAMPAIGN + number,
+            seed,
+        })
+    }
+
     /// Handles a message from a connection. Nonsense is ignored.
     pub fn receive(&mut self, from: Connection, bytes: &[u8]) {
         let player = self

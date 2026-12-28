@@ -1,0 +1,576 @@
+//! Carries out a mission of the campaign: watches for its beats, tells the
+//! cast what to do, and goes back to the last checkpoint after a failure.
+
+use super::{Player, RESPAWN_DELAY, World};
+use crate::{
+    Event, Input, MAX_HEALTH, Map, PlayerId, Stand, Weapon, bearing,
+    bot::{Brain, Senses},
+    campaign::{Area, At, Do, Goal, Mission, Order, Side, When, reading_time},
+    forward,
+    map::{Actor, tile_center, tile_of},
+    protocol::Scene,
+    right, wrap_angle, yaw_towards,
+};
+use glam::{IVec2, Vec2};
+use std::collections::{HashSet, VecDeque};
+
+/// The name on the medic's screen, whoever is at the controls.
+const PATIENT: &str = "Ren Vale";
+/// How fast people turn while they walk somewhere, in radians per second.
+const TURN_RATE: f32 = 5.0;
+/// Seconds between a warning and the shot, and from one warning to the next.
+const WARNING: f32 = 1.3;
+const WARN_AGAIN: f32 = 4.4;
+/// How far beside Vale those shots go.
+const WIDE: f32 = 1.0;
+/// Metres someone walks between the sounds they make while they do.
+const NOISE_INTERVAL: f32 = 2.6;
+
+#[derive(Clone)]
+pub(super) struct Stage {
+    pub mission: &'static Mission,
+    script: Script,
+    saved: Option<Box<Saved>>,
+    /// Conversation that has been heard.
+    told: HashSet<&'static str>,
+    /// Why the link is down, and seconds until it is back.
+    failed: Option<(&'static str, f32)>,
+}
+
+/// Everything that a checkpoint brings back.
+#[derive(Clone)]
+struct Saved {
+    script: Script,
+    players: Vec<Player>,
+    pickups: Vec<f32>,
+    map: Map,
+}
+
+#[derive(Clone)]
+struct Script {
+    clock: f32,
+    /// When each beat happened.
+    beats: Vec<Option<f32>>,
+    cast: Vec<Role>,
+    objective: &'static str,
+    goal: Goal,
+    radio: bool,
+    lines: VecDeque<Line>,
+    /// Seconds left of the current line.
+    speaking: f32,
+}
+
+#[derive(Clone, Copy)]
+struct Line {
+    speaker: &'static str,
+    text: &'static str,
+    /// Said again after a failure.
+    needed: bool,
+}
+
+/// What someone in the cast is up to.
+#[derive(Clone, Copy)]
+struct Role {
+    /// Once they have entered.
+    id: Option<PlayerId>,
+    order: Order,
+    /// Index into the route they are walking.
+    leg: usize,
+    /// Seconds since they last warned Vale.
+    since_warning: f32,
+    /// Which side of Vale they shoot at, and where that was.
+    aim: (f32, Vec2),
+    walked: f32,
+}
+
+impl Stage {
+    pub fn new(mission: &'static Mission) -> Self {
+        let role = Role {
+            id: None,
+            order: Order::Wait,
+            leg: 0,
+            since_warning: 0.0,
+            aim: (1.0, Vec2::ZERO),
+            walked: 0.0,
+        };
+        Self {
+            mission,
+            script: Script {
+                clock: 0.0,
+                beats: vec![None; mission.beats.len()],
+                cast: vec![role; mission.cast.len()],
+                objective: "",
+                goal: Goal::Nowhere,
+                radio: true,
+                lines: VecDeque::new(),
+                speaking: 0.0,
+            },
+            saved: None,
+            told: HashSet::new(),
+            failed: None,
+        }
+    }
+
+    pub fn patient_name(&self) -> &'static str {
+        PATIENT
+    }
+
+    fn side(&self, p: &Player) -> Option<Side> {
+        match p.actor {
+            Some(Actor::Cast(i)) => Some(self.mission.cast[i].side),
+            _ => None,
+        }
+    }
+
+    /// Whether a shot can hurt someone. The cast doesn't hit its own side.
+    pub fn may_hurt(&self, shooter: &Player, victim: &Player) -> bool {
+        match (self.side(shooter), self.side(victim)) {
+            (None, _) => true,
+            (Some(Side::Hostile), victim) => victim.is_none() || victim == Some(Side::Friend),
+            (Some(_), victim) => victim.is_none(),
+        }
+    }
+}
+
+fn inside(((left, top), (right, bottom)): Area, pos: Vec2) -> bool {
+    let at = tile_of(pos);
+    (left..=right).contains(&at.x) && (top..=bottom).contains(&at.y)
+}
+
+fn center(at: At) -> Vec2 {
+    tile_center(IVec2::from(at))
+}
+
+/// Walks towards a place, around walls. Slows down for corners.
+fn head_for(map: &Map, p: &Player, goal: Vec2, pace: f32, dt: f32) -> Input {
+    let next = map.next_step(p.pos, goal).unwrap_or(goal);
+    let off = bearing(p.pos, p.yaw, next);
+    Input {
+        yaw: wrap_angle(p.yaw + off.clamp(-TURN_RATE * dt, TURN_RATE * dt)),
+        walk: Vec2::new(0.0, off.cos().max(0.0).powi(4) * pace),
+        ..Input::default()
+    }
+}
+
+fn look_at(map: &Map, p: &Player, target: Option<Vec2>, dt: f32) -> Input {
+    let off = target
+        .filter(|at| map.can_see(p.pos, *at))
+        .map_or(0.0, |at| bearing(p.pos, p.yaw, at));
+    Input {
+        yaw: wrap_angle(p.yaw + off.clamp(-TURN_RATE * dt, TURN_RATE * dt)),
+        ..Input::default()
+    }
+}
+
+impl World {
+    fn patient(&self) -> Option<&Player> {
+        self.players.iter().find(|p| p.actor.is_none())
+    }
+
+    /// Whether time passes. It stands still until the player is there, and
+    /// after a failure, until the last checkpoint is restored.
+    pub(super) fn on_stage(&mut self, dt: f32) -> bool {
+        let Some(mut stage) = self.stage.take() else {
+            return true;
+        };
+        let mut running = self.patient().is_some();
+        if running && stage.saved.is_none() {
+            self.save(&mut stage);
+        }
+        if let Some((_, left)) = &mut stage.failed {
+            *left -= dt;
+            if *left > 0.0 {
+                running = false;
+            } else {
+                self.restore(&mut stage);
+            }
+        }
+        self.stage = Some(stage);
+        running
+    }
+
+    pub(super) fn spawn_on_stage(&mut self, i: usize, mission: &Mission) {
+        let p = &mut self.players[i];
+        p.equip_basics();
+        p.pos = center(mission.start);
+        p.yaw = yaw_towards(center(mission.facing) - p.pos);
+        p.input.yaw = p.yaw;
+        p.health = MAX_HEALTH;
+        self.events.push(Event::Spawned {
+            who: p.id,
+            yaw: p.yaw,
+        });
+    }
+
+    fn save(&mut self, stage: &mut Stage) {
+        let mut players = self.players.clone();
+        for p in players.iter_mut().filter(|p| p.actor.is_none()) {
+            // Starting over nearly dead would mean starting over for good.
+            p.health = MAX_HEALTH;
+            p.sprint = 1.0;
+            p.winded = false;
+        }
+        stage.saved = Some(Box::new(Saved {
+            script: stage.script.clone(),
+            players,
+            pickups: self.pickups.clone(),
+            map: self.map.clone(),
+        }));
+    }
+
+    fn restore(&mut self, stage: &mut Stage) {
+        let Some(saved) = stage.saved.clone() else {
+            return;
+        };
+        stage.failed = None;
+        stage.script = saved.script;
+        stage.script.lines.clear();
+        stage.script.speaking = 0.0;
+        self.players = saved.players;
+        self.pickups = saved.pickups;
+        self.map = saved.map;
+        if let Some((who, yaw)) = self.patient().map(|p| (p.id, p.yaw)) {
+            self.events.push(Event::Spawned { who, yaw });
+        }
+    }
+
+    /// Lets the script run its course.
+    pub(super) fn direct_stage(&mut self, dt: f32) {
+        let Some(mut stage) = self.stage.take() else {
+            return;
+        };
+        stage.script.clock += dt;
+        for p in &mut self.players {
+            p.keep_supplied();
+        }
+        self.rattle(&mut stage);
+        if self.patient().is_some_and(|p| !p.alive()) {
+            stage.failed = Some(("", RESPAWN_DELAY));
+        }
+        for (i, beat) in stage.mission.beats.iter().enumerate() {
+            if stage.failed.is_some() {
+                break;
+            }
+            if stage.script.beats[i].is_none()
+                && beat.when.iter().all(|when| self.holds(&stage, when))
+            {
+                stage.script.beats[i] = Some(stage.script.clock);
+                for action in beat.then {
+                    self.perform(&mut stage, action);
+                }
+            }
+        }
+        stage.script.speaking -= dt;
+        while stage.script.speaking <= 0.0
+            && let Some(line) = stage.script.lines.pop_front()
+        {
+            if stage.told.insert(line.text) || line.needed {
+                stage.script.speaking = reading_time(line.text);
+                self.events.push(Event::Said {
+                    speaker: line.speaker.to_owned(),
+                    text: line.text.to_owned(),
+                    seconds: stage.script.speaking,
+                });
+            }
+        }
+        self.stage = Some(stage);
+    }
+
+    fn member(&self, stage: &Stage, name: &str) -> Option<&Player> {
+        let id = stage.script.cast[stage.mission.part(name)].id?;
+        self.players.iter().find(|p| p.id == id)
+    }
+
+    fn holds(&self, stage: &Stage, when: &When) -> bool {
+        let Some(patient) = self.patient() else {
+            return false;
+        };
+        let member = |name| self.member(stage, name);
+        match *when {
+            When::After(beat, seconds) => stage.script.beats[stage.mission.beat(beat)]
+                .is_some_and(|then| stage.script.clock - then >= seconds),
+            When::Quiet => stage.script.lines.is_empty() && stage.script.speaking <= 0.0,
+            When::In(area) => inside(area, patient.pos),
+            When::Near(name, reach) => {
+                member(name).is_some_and(|p| p.pos.distance(patient.pos) < reach)
+            }
+            When::Arrived(name) => {
+                let role = stage.script.cast[stage.mission.part(name)];
+                role.id.is_some()
+                    && matches!(role.order, Order::Go(route, _) if role.leg == route.len())
+            }
+            When::Hurt(name) => {
+                let full = stage.mission.cast[stage.mission.part(name)].health;
+                member(name).is_some_and(|p| p.health < full)
+            }
+            When::Down(name) => member(name).is_some_and(|p| !p.alive()),
+            When::Any(options) => options.iter().any(|when| self.holds(stage, when)),
+        }
+    }
+
+    fn perform(&mut self, stage: &mut Stage, action: &Do) {
+        let script = &mut stage.script;
+        match *action {
+            Do::Say(speaker, text) => script.lines.push_back(Line {
+                speaker,
+                text,
+                needed: false,
+            }),
+            Do::Call(speaker, text) => call(script, speaker, text),
+            Do::Goal(objective, goal) => {
+                script.objective = objective;
+                script.goal = goal;
+            }
+            Do::Enter(name, order) => {
+                let index = stage.mission.part(name);
+                let part = &stage.mission.cast[index];
+                let mut look = [255; 14];
+                look[1..5].copy_from_slice(&part.look.to_le_bytes());
+                let id = self.add(part.name.to_owned(), look, Some(Brain::default()));
+                let toward = self.patient().map(|p| p.pos);
+                let p = self.players.last_mut().expect("one was just added");
+                p.actor = Some(Actor::Cast(index));
+                p.pos = center(part.at);
+                p.height = self.map.ground(p.pos);
+                p.yaw = toward.map_or(0.0, |at| yaw_towards(at - p.pos));
+                p.input.yaw = p.yaw;
+                p.health = part.health;
+                p.slots[part.weapon.index()].owned = true;
+                p.slots[part.weapon.index()].loaded = part.weapon.spec().magazine;
+                p.weapon = part.weapon;
+                if part.weapon != Weapon::Pistol {
+                    // Or they would go for the better gun.
+                    p.slots[Weapon::Pistol.index()].owned = false;
+                }
+                script.cast[index].id = Some(id);
+                script.cast[index].order = order;
+            }
+            Do::Order(name, order) => {
+                let role = &mut script.cast[stage.mission.part(name)];
+                role.order = order;
+                role.leg = 0;
+            }
+            Do::Open(gates) => self.set_gates(gates, true),
+            Do::Shut(gates) => self.set_gates(gates, false),
+            Do::ShootOver(name) => self.shoot_over(stage, name),
+            Do::Sound(name, at) => self.events.push(Event::Sound {
+                name: name.to_owned(),
+                at: at.map(center),
+            }),
+            Do::Radio(on) => script.radio = on,
+            Do::Checkpoint => {
+                self.save(stage);
+                self.events.push(Event::Checkpoint);
+            }
+            Do::Fail(reason) => stage.failed = Some((reason, RESPAWN_DELAY)),
+            Do::Win => {
+                if let Some(who) = self.patient().map(|p| p.id) {
+                    self.events.push(Event::Finished { who });
+                }
+            }
+        }
+    }
+
+    fn set_gates(&mut self, gates: &[At], open: bool) {
+        for at in gates {
+            let gate = self.map.gates.iter().position(|g| *g == IVec2::from(*at));
+            self.map
+                .set_gate(gate.expect("missions list their gates"), open);
+        }
+    }
+
+    fn shoot_over(&mut self, stage: &Stage, name: &str) {
+        let Some((by, target)) = self.member(stage, name).zip(self.patient()) else {
+            return;
+        };
+        let dir = (target.pos - by.pos).normalize_or(forward(by.yaw));
+        let range = by.weapon.spec().range;
+        let end = by.pos + dir * self.map.raycast(by.pos, dir, range);
+        self.events.push(Event::Shot {
+            by: by.id,
+            weapon: by.weapon,
+            from: by.pos,
+            ends: vec![end],
+        });
+    }
+
+    /// Lets those who can be heard from afar make their noise.
+    fn rattle(&mut self, stage: &mut Stage) {
+        for (part, role) in std::iter::zip(stage.mission.cast, &mut stage.script.cast) {
+            let p = self.players.iter().find(|p| Some(p.id) == role.id);
+            let Some((noise, p)) = part.noise.zip(p.filter(|p| p.alive())) else {
+                continue;
+            };
+            role.walked += p.input.walk.y * super::WALK_SPEED / 60.0;
+            if role.walked > NOISE_INTERVAL {
+                role.walked = 0.0;
+                self.events.push(Event::Sound {
+                    name: noise.to_owned(),
+                    at: Some(p.pos),
+                });
+            }
+        }
+    }
+
+    pub(super) fn think_on_stage(&mut self, stage: &mut Stage, dt: f32) {
+        let patient = self.patient().filter(|p| p.alive());
+        let patient = patient.map(|p| (p.id, p.pos, p.yaw));
+        let mut targets: Vec<(PlayerId, Stand)> = Vec::new();
+        targets.extend(
+            self.patient()
+                .filter(|p| p.alive())
+                .map(|p| (p.id, p.stand())),
+        );
+        for p in self.players.iter().filter(|p| p.alive()) {
+            if stage.side(p) == Some(Side::Friend) {
+                targets.push((p.id, p.stand()));
+            }
+        }
+        let there: Vec<bool> = self.pickups.iter().map(|left| *left == 0.0).collect();
+        let pos_of: Vec<Option<Vec2>> = stage
+            .script
+            .cast
+            .iter()
+            .map(|role| Some(self.players.iter().find(|p| Some(p.id) == role.id)?.pos))
+            .collect();
+
+        for p in self.players.iter_mut().filter(|p| p.alive()) {
+            let Some(Actor::Cast(index)) = p.actor else {
+                continue;
+            };
+            let role = &mut stage.script.cast[index];
+            let eyes_on = patient.map(|(_, pos, _)| pos);
+            let mut input = match role.order {
+                Order::Wait => look_at(&self.map, p, eyes_on, dt),
+                Order::Go(route, pace) => {
+                    if role.leg < route.len() && p.pos.distance(center(route[role.leg])) < 0.45 {
+                        role.leg += 1;
+                    }
+                    match route.get(role.leg) {
+                        Some(at) => head_for(&self.map, p, center(*at), pace, dt),
+                        None => look_at(&self.map, p, eyes_on, dt),
+                    }
+                }
+                Order::Follow(leader, gap) => {
+                    let leader = pos_of[stage.mission.part(leader)];
+                    match leader.filter(|at| at.distance(p.pos) > gap) {
+                        Some(at) => head_for(&self.map, p, at, 1.0, dt),
+                        None => look_at(&self.map, p, leader, dt),
+                    }
+                }
+                Order::Hunt | Order::Guard(_) => {
+                    let stand = p.stand();
+                    let brain = p.brain.get_or_insert_default();
+                    let post = match role.order {
+                        Order::Guard(at) => Some(center(at)),
+                        _ => None,
+                    };
+                    if let Some(goal) = post.or(eyes_on) {
+                        brain.seek(goal);
+                    }
+                    let senses = Senses {
+                        map: &self.map,
+                        pickups: &there,
+                        pos: p.pos,
+                        stand,
+                        // Only the patient has a medic.
+                        medpacks: 0,
+                        busy: p.reload_left.is_some(),
+                        yaw: p.yaw,
+                        health: p.health,
+                        weapon: p.weapon,
+                        slots: &p.slots,
+                        enemies: &targets,
+                        noise: p.noise.take(),
+                    };
+                    let mut input = brain.think(&senses, &mut self.rng, dt);
+                    let fighting = brain.has_target();
+                    if post.is_some_and(|at| fighting || tile_of(at) == tile_of(p.pos)) {
+                        input.walk = Vec2::ZERO;
+                        if !fighting {
+                            input.yaw = look_at(&self.map, p, eyes_on, dt).yaw;
+                        }
+                    }
+                    input
+                }
+                Order::Warn => {
+                    let mut input = look_at(&self.map, p, eyes_on, dt);
+                    let seen = patient.filter(|(_, pos, _)| self.map.can_see(p.pos, *pos));
+                    if let Some((_, pos, yaw)) = seen {
+                        let before = role.since_warning;
+                        role.since_warning += dt;
+                        if before == 0.0 {
+                            let side = -role.aim.0;
+                            role.aim = (side, pos + right(yaw) * side * WIDE);
+                            let word = if side > 0.0 { "Right!" } else { "Left!" };
+                            call(&mut stage.script, stage.mission.cast[index].name, word);
+                        } else if before < WARNING && role.since_warning >= WARNING {
+                            input.yaw = yaw_towards(role.aim.1 - p.pos);
+                            input.fire = true;
+                        } else if role.since_warning > WARN_AGAIN {
+                            role.since_warning = 0.0;
+                        }
+                    }
+                    input
+                }
+            };
+            // They have what they came with, and stay on their feet.
+            input.select = None;
+            p.clicked = input.fire && !p.input.fire;
+            p.reload_pressed = input.reload;
+            p.input = input;
+        }
+    }
+
+    /// What the medic's screen shows of the mission.
+    pub(super) fn scene(&self) -> Option<Scene> {
+        let stage = self.stage.as_ref()?;
+        let script = &stage.script;
+        let on = |side| {
+            self.players
+                .iter()
+                .filter(move |p| p.alive() && stage.side(p) == Some(side))
+                .map(|p| p.id)
+                .collect()
+        };
+        Some(Scene {
+            objective: script.objective.to_owned(),
+            goal: match script.goal {
+                Goal::Nowhere => None,
+                Goal::At(at) => Some(center(at)),
+                Goal::Someone(name) => self.member(stage, name).map(|p| p.pos),
+            },
+            friends: on(Side::Friend),
+            captives: on(Side::Captive),
+            radio: script.radio,
+            failure: stage.failed.map_or("", |(reason, _)| reason).to_owned(),
+        })
+    }
+
+    /// Seconds until the link is back after a failure.
+    pub(super) fn stage_restart(&self) -> Option<f32> {
+        self.stage.as_ref()?.failed.map(|(_, left)| left.max(0.0))
+    }
+}
+
+fn call(script: &mut Script, speaker: &'static str, text: &'static str) {
+    script.lines.push_front(Line {
+        speaker,
+        text,
+        needed: true,
+    });
+    // Cuts off whoever is speaking, once their line can have been read.
+    script.speaking = script.speaking.min(0.25);
+}
+
+impl Player {
+    /// Nobody should get stuck because they missed too often.
+    pub(super) fn keep_supplied(&mut self) {
+        for weapon in Weapon::ALL {
+            let slot = &mut self.slots[weapon.index()];
+            if slot.owned && slot.reserve == 0 {
+                slot.reserve = weapon.spec().magazine;
+            }
+        }
+    }
+}

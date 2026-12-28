@@ -1,6 +1,10 @@
 //! Maps, drawn as text. Each character is one square tile.
 
-use crate::{PLAYER_RADIUS, Stand, weapon::Weapon};
+use crate::{
+    PLAYER_RADIUS, Stand,
+    campaign::{self, Mission},
+    weapon::Weapon,
+};
 use glam::{IVec2, Vec2};
 use std::collections::VecDeque;
 
@@ -58,7 +62,7 @@ pub enum Surface {
     Brick,
 }
 
-/// Someone with a part to play in the tutorial.
+/// Someone with a part to play in the tutorial or the campaign.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Actor {
     /// Stands there and looks at the player.
@@ -69,6 +73,8 @@ pub enum Actor {
     Fighter,
     /// Has the player's face. Comes after them, but does nothing.
     Double,
+    /// One of the cast of a mission.
+    Cast(usize),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -88,10 +94,13 @@ pub struct Map {
     tiles: Vec<Tile>,
     pub spawns: Vec<Vec2>,
     pub pickups: Vec<Pickup>,
-    /// Doorways of the tutorial from west to east. They start out shut.
+    /// Doorways that open or shut. Those of the tutorial go from west to east,
+    /// and start out shut.
     pub gates: Vec<IVec2>,
     /// Characters waiting in the tutorial.
     pub actors: Vec<(Actor, Vec2)>,
+    /// The mission of the campaign that takes place here, if any.
+    pub mission: Option<&'static Mission>,
 }
 
 struct Source {
@@ -211,16 +220,33 @@ impl Map {
     /// Number of the tutorial, which is not part of the rotation.
     pub const TUTORIAL: usize = usize::MAX;
     pub const COUNT: usize = SOURCES.len();
+    /// Number of the first mission of the campaign. The others follow.
+    pub const CAMPAIGN: usize = 1 << 16;
 
     /// Loads a built-in map. Out-of-range numbers wrap, so that a rotation can
     /// simply keep counting.
     pub fn load(index: usize) -> Self {
         let source = if index == Self::TUTORIAL {
             &TUTORIAL
+        } else if index >= Self::CAMPAIGN {
+            let missions = campaign::MISSIONS;
+            return Self::stage(&missions[(index - Self::CAMPAIGN) % missions.len()]);
         } else {
             &SOURCES[index % Self::COUNT]
         };
         Self::parse(source.name, source.theme, source.rows)
+    }
+
+    /// The place of a mission, the way it is when the mission starts.
+    fn stage(mission: &'static Mission) -> Self {
+        let mut map = Self::load(mission.map);
+        map.spawns = vec![tile_center(mission.start.into())];
+        for (at, _, open) in mission.gates {
+            map.gates.push(IVec2::from(*at));
+            map.set_gate(map.gates.len() - 1, *open);
+        }
+        map.mission = Some(mission);
+        map
     }
 
     fn parse(name: &'static str, theme: Theme, rows: &str) -> Self {
@@ -235,6 +261,7 @@ impl Map {
             pickups: Vec::new(),
             gates: Vec::new(),
             actors: Vec::new(),
+            mission: None,
         };
         for (z, row) in rows.iter().enumerate() {
             assert_eq!(row.len(), size.x as usize, "{name}: row {z} is ragged");
@@ -280,8 +307,16 @@ impl Map {
     }
 
     pub fn open_gate(&mut self, index: usize) {
+        self.set_gate(index, true);
+    }
+
+    pub fn set_gate(&mut self, index: usize, open: bool) {
         let at = self.gates[index];
-        self.tiles[(at.y * self.size.x + at.x) as usize] = Tile::Floor(Floor::Metal);
+        self.tiles[(at.y * self.size.x + at.x) as usize] = if open {
+            Tile::Floor(Floor::Metal)
+        } else {
+            Tile::Wall
+        };
     }
 
     /// The tile at a grid position. Everything outside the map is wall.
