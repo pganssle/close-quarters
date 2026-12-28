@@ -71,6 +71,10 @@ extern "C" {
     /// Shows what someone says, for a number of seconds.
     #[wasm_bindgen(js_namespace = shell)]
     pub fn say(speaker: &str, text: &str, seconds: f32);
+    /// Speaks a line, from where the speaker is, or over the radio if that is
+    /// unknown.
+    #[wasm_bindgen(js_namespace = shell)]
+    pub fn speak(text: &str, woman: bool, left: Option<f32>, ahead: Option<f32>);
     #[wasm_bindgen(js_namespace = shell)]
     pub fn checkpoint();
 

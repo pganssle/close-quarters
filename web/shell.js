@@ -2,7 +2,7 @@
 // crates/client/src/shell.rs lists what the game calls on `window.shell`.
 
 import { fromCode, toCode } from "./avatar.js";
-import { Feed } from "./feed.js";
+import { Feed, slug } from "./feed.js";
 import { decode } from "./link.js";
 import { Hosting, Joining } from "./peers.js";
 
@@ -289,6 +289,7 @@ window.shell = (() => {
 
   function showMenu(problem) {
     net.stop();
+    sound.hush();
     if (document.pointerLockElement) document.exitPointerLock();
     // An invite works once, so what is left is to start a game of one's own.
     invited = null;
@@ -668,6 +669,7 @@ window.shell = (() => {
     if (!state.radio) note("Radio lost", true);
     else if ($("note").textContent === "Radio lost") note("");
     sound.place(state.map);
+    if (state.respawn !== null) sound.hush();
     $("hud").classList.toggle("tutorial", state.tutorial);
     $("hud").classList.toggle("campaign", state.mission !== null);
     $("hud").classList.toggle("low", state.health < 35);
@@ -809,6 +811,9 @@ window.shell = (() => {
     let noise = null;
     let direct = null;
     let clips = null;
+    /** The campaign's lines by slug, decoded when they are spoken. */
+    let speech = null;
+    let speaking = null;
     /** Which take of each recording was played last. */
     const takes = new Map();
     let nextBeat = 0;
@@ -869,13 +874,18 @@ window.shell = (() => {
       for (let i = 0; i < samples.length; i++) samples[i] = Math.random() * 2 - 1;
     }
 
+    function decodeClip(text) {
+      return context.decodeAudioData(Uint8Array.from(atob(text), (c) => c.charCodeAt(0)).buffer);
+    }
+
     async function load() {
-      await loadScript("sounds.js");
+      await Promise.all([loadScript("sounds.js"), loadScript("speech.js")]);
+      speech = window.speech;
+      delete window.speech;
       const decoded = {};
       await Promise.all(
         Object.entries(window.sounds).map(async ([name, takes]) => {
-          const files = takes.map((text) => Uint8Array.from(atob(text), (c) => c.charCodeAt(0)));
-          decoded[name] = await Promise.all(files.map((f) => context.decodeAudioData(f.buffer)));
+          decoded[name] = await Promise.all(takes.map(decodeClip));
         }),
       );
       delete window.sounds;
@@ -1030,6 +1040,24 @@ window.shell = (() => {
       "step-water": (to) => clip(to, "step-water", 0.25),
     };
 
+    /** Where to connect something that is heard from a place. */
+    function from(left, ahead, rolloffFactor) {
+      // Something exactly at the ears has no direction to pan to.
+      if (Math.hypot(left, ahead) < 0.2) return output;
+      // The default listener looks along -z with +x to the right.
+      const panner = new PannerNode(context, {
+        // Made for headphones: speakers turn it into a hollow sound.
+        panningModel: $("headphones-on").checked ? "HRTF" : "equalpower",
+        distanceModel: "inverse",
+        refDistance: 2.5,
+        rolloffFactor,
+        positionX: -left,
+        positionZ: -ahead,
+      });
+      panner.connect(output);
+      return panner;
+    }
+
     return {
       unlock,
       place,
@@ -1037,20 +1065,41 @@ window.shell = (() => {
       play(name, left, ahead, volume, who = "man") {
         if (!clips || context?.state !== "running") return;
         const gain = new GainNode(context, { gain: volume });
-        // The default listener looks along -z with +x to the right.
-        const panner = new PannerNode(context, {
-          // Made for headphones: speakers turn it into a hollow sound.
-          panningModel: $("headphones-on").checked ? "HRTF" : "equalpower",
-          distanceModel: "inverse",
-          refDistance: 2.5,
-          rolloffFactor: 1.1,
-          positionX: -left,
-          positionZ: -ahead,
-        });
-        // Something exactly at the ears has no direction to pan to.
-        gain.connect(Math.hypot(left, ahead) < 0.2 ? output : panner);
-        panner.connect(output);
+        gain.connect(from(left, ahead, 1.1));
         effects[name](gain, who);
+      },
+      /** Speaks a line, over the radio if it comes from nowhere in particular. */
+      async speak(text, who, left, ahead) {
+        this.hush();
+        if (!speech || context?.state !== "running") return;
+        const line = slug(text);
+        const file = speech[line] ?? speech[`${line}-${who}`];
+        if (!file) return console.warn(`Nobody speaks "${text}"`);
+        const mine = (speaking = { gain: new GainNode(context, { gain: 1.3 }) });
+        const buffer = await decodeClip(file);
+        if (speaking !== mine) return; // Someone else has started, or nobody may.
+        mine.source = new AudioBufferSourceNode(context, { buffer });
+        if (left === undefined) {
+          const low = new BiquadFilterNode(context, { type: "highpass", frequency: 380, Q: 0.9 });
+          const high = new BiquadFilterNode(context, { type: "lowpass", frequency: 3100, Q: 0.9 });
+          const curve = Float32Array.from({ length: 257 }, (_, i) => Math.tanh((i / 128 - 1) * 2.5));
+          mine.source.connect(low).connect(new WaveShaperNode(context, { curve })).connect(high);
+          high.connect(mine.gain).connect(direct);
+          mine.gain.gain.value = 0.55;
+          clip(direct, "click", 0.12, { speed: 1.4 });
+        } else {
+          // People raise their voice to be understood further away.
+          mine.source.connect(mine.gain).connect(from(left, ahead, 0.45));
+        }
+        // Everything else steps back a little for as long as it lasts.
+        output.gain.setTargetAtTime(0.6, context.currentTime, 0.05);
+        output.gain.setTargetAtTime(1, context.currentTime + buffer.duration, 0.3);
+        mine.source.start();
+      },
+      hush() {
+        speaking?.gain.gain.setTargetAtTime(0, context.currentTime, 0.02);
+        speaking?.source?.stop(context.currentTime + 0.15);
+        speaking = null;
       },
       heartbeat(health) {
         if (context?.state !== "running" || health >= 35 || context.currentTime < nextBeat) return;
@@ -1074,6 +1123,7 @@ window.shell = (() => {
     feed,
     announce,
     say: (speaker, line, seconds) => camera.say(speaker, line, seconds),
+    speak: (line, woman, left, ahead) => sound.speak(line, woman ? "woman" : "man", left, ahead),
     checkpoint: () => note("Checkpoint"),
     radarMap: radar.map,
     radar: radar.draw,

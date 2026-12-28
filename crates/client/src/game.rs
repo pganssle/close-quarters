@@ -525,6 +525,7 @@ impl Game {
                 seconds,
             } => {
                 shell::say(speaker, text, seconds);
+                self.speak(speaker, text);
                 // The rest of the time is for reading.
                 self.talking = if self.name_of(me).ends_with(speaker.as_str()) {
                     seconds * 0.7
@@ -558,6 +559,19 @@ impl Game {
         if let Some(at) = self.position_of(id) {
             self.sound_at(name, at, 1.0);
         }
+    }
+
+    fn speak(&self, speaker: &str, text: &str) {
+        let players = self.snapshot.as_ref().map_or(&[][..], |s| &s.players);
+        let named = |p: &&sim::PlayerView| p.name.ends_with(speaker) && p.alive();
+        let speaker = players.iter().find(named);
+        // Only the player's own avatar can be either.
+        let woman = speaker.is_some_and(|p| Look::from_bytes(p.look).is_feminine());
+        let place = speaker.and_then(|p| match p.id == self.me {
+            true => Some((0.0, 0.0)),
+            false => self.earshot(p.pos),
+        });
+        shell::speak(text, woman, place.map(|p| p.0), place.map(|p| p.1));
     }
 
     /// A sound from someone's mouth.

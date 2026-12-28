@@ -39,6 +39,13 @@ cp web/index.html web/icon.svg target/dist/
     echo '})();'
 } > target/dist/page.js
 {
+    echo 'window.speech = {'
+    for line in assets/speech/*.mp3; do
+        printf '"%s": "%s",\n' "$(basename "$line" .mp3)" "$(base64 --wrap=0 "$line")"
+    done
+    echo '};'
+} > target/dist/speech.js
+{
     echo 'window.sounds = {'
     for first in assets/sounds/*.1.mp3; do
         name=$(basename "$first" .1.mp3)

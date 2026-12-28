@@ -22,6 +22,11 @@ the same list under "Credits", in `web/index.html`, so change both.
 - [Do you remember laughter?](https://opengameart.org/content/do-you-remember-laughter) by Supergeek
 - [Breathing Tired](https://opengameart.org/content/breathing-tired) by mikeask
 
+## Speech
+
+`speech/`: spoken by a computer, with the voices of [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M)
+by hexgrad, which is under the Apache License 2.0.
+
 ## Props and textures
 
 `props/` and `textures/`, from [Poly Haven](https://polyhaven.com). The
@@ -62,6 +67,13 @@ glTF versions, converted and reduced with
 The sounds are cut and levelled with
 
     uv run assets/source/sounds.py DOWNLOADS assets
+
+The lines of the campaign are spoken with
+
+    uv run assets/source/speech.py MODEL crates/sim/src/campaign/missions.rs assets
+
+Run it again whenever a line changes. `node --test tests/*` tells if one is
+missing.
 
 The people are packed with
 

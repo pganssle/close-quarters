@@ -1,6 +1,11 @@
 // The medic's side of the camera: vital signs, the state of the link, captions
 // for sounds, and what the lens and the signal do to the picture.
 
+/** The name of the file with a spoken line, as in assets/source/speech.py. */
+export function slug(line) {
+  return line.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+}
+
 /** What each map is in the story, and when the camera's clock starts there. */
 const PLACES = {
   Warehouse: {
