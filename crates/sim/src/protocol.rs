@@ -10,7 +10,7 @@ pub type Look = [u8; 14];
 
 /// Bumped whenever a message changes shape, so that two browsers holding
 /// different versions of the page find out instead of misreading bytes.
-pub const VERSION: u16 = 2;
+pub const VERSION: u16 = 3;
 
 pub const MAX_NAME_CHARS: usize = 16;
 
@@ -24,6 +24,7 @@ pub struct Input {
     pub sprint: bool,
     pub fire: bool,
     pub reload: bool,
+    pub jump: bool,
     pub select: Option<Weapon>,
 }
 
@@ -84,6 +85,8 @@ pub struct PlayerView {
     pub look: Look,
     pub bot: bool,
     pub pos: Vec2,
+    /// Of the feet above the floor.
+    pub height: f32,
     pub yaw: f32,
     pub health: f32,
     pub weapon: Weapon,
@@ -133,6 +136,12 @@ pub enum Event {
     Bump {
         by: PlayerId,
     },
+    Jumped {
+        by: PlayerId,
+    },
+    Landed {
+        by: PlayerId,
+    },
     /// The client owns its yaw, so it has to adopt this one.
     Spawned {
         who: PlayerId,
@@ -172,6 +181,7 @@ mod tests {
             sprint: true,
             fire: false,
             reload: true,
+            jump: true,
             select: Some(Weapon::Rifle),
         });
         assert_eq!(decode::<ClientMsg>(&encode(&msg)).unwrap(), msg);

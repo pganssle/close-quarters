@@ -66,7 +66,7 @@ pub fn update(
             continue;
         };
         present.push(other.id);
-        let target = Vec3::new(view.pos.x, 0.0, view.pos.y);
+        let target = Vec3::new(view.pos.x, view.height, view.pos.y);
         let blend = 1.0 - (-dt / 0.06).exp();
         let before = transform.translation;
         // Glide between snapshots, but do not glide across the map to a
@@ -76,7 +76,7 @@ pub fn update(
         } else {
             before.lerp(target, blend)
         };
-        let moved = transform.translation - before;
+        let moved = (transform.translation - before).with_y(0.0);
         // The sign makes legs go backwards when the body does.
         let ahead = moved.dot(Quat::from_rotation_y(view.yaw + PI) * Vec3::Z);
         other.walked += moved.length().min(1.0) * if ahead < 0.0 { -1.0 } else { 1.0 };

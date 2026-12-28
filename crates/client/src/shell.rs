@@ -21,6 +21,8 @@ extern "C" {
     pub fn fire(this: &Controls) -> bool;
     #[wasm_bindgen(method, getter)]
     pub fn reload(this: &Controls) -> bool;
+    #[wasm_bindgen(method, getter)]
+    pub fn jump(this: &Controls) -> bool;
     /// Weapon index, or -1.
     #[wasm_bindgen(method, getter)]
     pub fn select(this: &Controls) -> i32;

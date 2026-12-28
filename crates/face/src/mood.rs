@@ -40,6 +40,8 @@ pub enum Stimulus {
     Kill,
     Pickup,
     Bump,
+    Jumped,
+    Landed,
     /// Heard a shot or a bullet pass, `loudness` 0..1.
     Noise {
         bearing: f32,
@@ -183,6 +185,14 @@ impl Mood {
                 add(&mut f.annoyance, 0.7);
                 add(&mut f.shock, 0.4);
                 self.knock.y += 0.16;
+            }
+            Stimulus::Jumped => {
+                add(&mut f.effort, 0.5);
+                self.knock.y += 0.08;
+            }
+            Stimulus::Landed => {
+                add(&mut f.effort, 0.45);
+                self.knock.y -= 0.16;
             }
             Stimulus::Noise { bearing, loudness } => {
                 add(&mut f.shock, loudness * 0.6);

@@ -7,6 +7,8 @@ use std::collections::VecDeque;
 pub const TILE: f32 = 2.0;
 pub const WALL_HEIGHT: f32 = 3.2;
 pub const CRATE_HEIGHT: f32 = 0.9;
+/// Feet this far below the top of a crate still make it onto it.
+const STEP_UP: f32 = 0.15;
 
 /// What the floor is made of. Players cannot see it, but they can hear it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -231,14 +233,31 @@ impl Map {
         matches!(self.tile(at), Tile::Floor(_))
     }
 
+    /// How high above the floor someone at a position stands.
+    pub fn ground(&self, pos: Vec2) -> f32 {
+        match self.tile(tile_of(pos)) {
+            Tile::Crate => CRATE_HEIGHT,
+            Tile::Floor(_) | Tile::Wall => 0.0,
+        }
+    }
+
+    /// Whether someone whose feet are at a height can be on a tile.
+    fn passable(&self, at: IVec2, height: f32) -> bool {
+        match self.tile(at) {
+            Tile::Floor(_) => true,
+            Tile::Crate => height > CRATE_HEIGHT - STEP_UP,
+            Tile::Wall => false,
+        }
+    }
+
     /// Moves a player-sized circle, sliding along obstacles. Returns the new
     /// position and how much of the movement was blocked, 0..1.
-    pub fn slide(&self, from: Vec2, step: Vec2) -> (Vec2, f32) {
+    pub fn slide(&self, from: Vec2, step: Vec2, height: f32) -> (Vec2, f32) {
         // Steps longer than the radius could jump past a corner.
         let parts = (step.length() / (PLAYER_RADIUS * 0.5)).ceil().max(1.0);
         let mut pos = from;
         for _ in 0..parts as usize {
-            pos = self.push_out(pos + step / parts);
+            pos = self.push_out(pos + step / parts, height);
         }
         let wanted = step.length();
         let blocked = if wanted > 1e-6 {
@@ -249,7 +268,7 @@ impl Map {
         (pos, blocked)
     }
 
-    fn push_out(&self, mut pos: Vec2) -> Vec2 {
+    fn push_out(&self, mut pos: Vec2, height: f32) -> Vec2 {
         let center = tile_of(pos);
         // Direct neighbours first: resolving against a corner before the face
         // next to it would make players snag on the seams of a flat wall.
@@ -265,7 +284,7 @@ impl Map {
         ];
         for (dx, dz) in AROUND {
             let at = center + IVec2::new(dx, dz);
-            if self.walkable(at) {
+            if self.passable(at, height) {
                 continue;
             }
             let min = at.as_vec2() * TILE;
@@ -318,7 +337,8 @@ impl Map {
     /// path or `from` is already in the same tile as `to`.
     pub fn next_step(&self, from: Vec2, to: Vec2) -> Option<Vec2> {
         let (start, goal) = (tile_of(from), tile_of(to));
-        if start == goal || !self.walkable(goal) {
+        // Someone on a crate can at least be walked up to.
+        if start == goal || self.tile(goal) == Tile::Wall {
             return None;
         }
         // Search backwards from the goal, so the tile that reaches the start
@@ -419,7 +439,7 @@ mod tests {
                     let yaw = i as f32 * 0.1;
                     let mut pos = *spawn;
                     for _ in 0..400 {
-                        pos = map.slide(pos, crate::forward(yaw) * 0.12).0;
+                        pos = map.slide(pos, crate::forward(yaw) * 0.12, 0.0).0;
                         assert!(map.walkable(tile_of(pos)), "{} {pos}", map.name);
                     }
                 }
@@ -431,9 +451,9 @@ mod tests {
     fn walking_straight_into_a_wall_is_blocked_and_along_it_is_not() {
         let map = Map::load(0);
         let corner = tile_center(IVec2::new(1, 1));
-        let against = map.slide(corner, Vec2::new(0.0, -1.5)).0;
-        assert!(map.slide(against, Vec2::new(0.0, -0.1)).1 > 0.99);
-        let (moved, blocked) = map.slide(against, Vec2::new(0.1, 0.0));
+        let against = map.slide(corner, Vec2::new(0.0, -1.5), 0.0).0;
+        assert!(map.slide(against, Vec2::new(0.0, -0.1), 0.0).1 > 0.99);
+        let (moved, blocked) = map.slide(against, Vec2::new(0.1, 0.0), 0.0);
         assert!(blocked < 0.01);
         assert!((moved.x - against.x - 0.1).abs() < 1e-4);
     }

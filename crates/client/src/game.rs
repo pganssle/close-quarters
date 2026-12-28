@@ -31,6 +31,10 @@ pub struct Game {
     pub yaw: f32,
     /// Smoothed position of the avatar.
     pub pos: Vec2,
+    /// Of the feet above the floor.
+    pub height: f32,
+    /// Upward speed, smoothed.
+    pub rise: f32,
     pub speed: f32,
     pub mood: Mood,
     /// Brightness of the avatar's own muzzle flash, fading from 1.
@@ -53,6 +57,8 @@ impl Default for Game {
         Self {
             me: 0,
             pos: map.spawns[0],
+            height: 0.0,
+            rise: 0.0,
             yaw: sim::yaw_towards(map.spawns[0] - map.size.as_vec2()),
             map,
             map_version: 1,
@@ -274,6 +280,18 @@ impl Game {
                     self.mood.react(Stimulus::Bump);
                 }
             }
+            Event::Jumped { by } => {
+                self.sound_from(by, "jump");
+                if by == me {
+                    self.mood.react(Stimulus::Jumped);
+                }
+            }
+            Event::Landed { by } => {
+                self.sound_from(by, "land");
+                if by == me {
+                    self.mood.react(Stimulus::Landed);
+                }
+            }
             Event::Spawned { who, yaw } => {
                 if who == me {
                     self.yaw = yaw;
@@ -304,7 +322,8 @@ impl Game {
             let moved = p.pos.distance(last);
             // Anything further than this is a respawn, not a step.
             let mut walked = if moved > 2.0 { 0.0 } else { walked + moved };
-            if walked > STRIDE {
+            let in_the_air = p.height > self.map.ground(p.pos) + 0.05;
+            if walked > STRIDE && !in_the_air {
                 walked -= STRIDE;
                 steps.push((p.id, p.pos));
             }
@@ -383,11 +402,15 @@ pub fn receive(mut game: ResMut<Game>, time: Res<Time>) {
     let dt = time.delta_secs();
     game.flash *= (-dt / 0.05).exp();
     game.far_flash.1 *= (-dt / 0.06).exp();
-    if let Some(target) = game.own_view().map(|p| p.pos) {
+    if let Some((target, height)) = game.own_view().map(|p| (p.pos, p.height)) {
         let before = game.pos;
         // Snapshots arrive at half the frame rate or less; glide between them.
         game.pos = before.lerp(target, 1.0 - (-dt / 0.05).exp());
+        let low = game.height;
+        game.height = low + (height - low) * (1.0 - (-dt / 0.05).exp());
         if dt > 0.0 {
+            let rise = ((game.height - low) / dt).clamp(-6.0, 6.0);
+            game.rise += (rise - game.rise) * (1.0 - (-dt / 0.06).exp());
             let speed = game.pos.distance(before) / dt;
             game.speed += (speed.min(8.0) - game.speed) * (1.0 - (-dt / 0.1).exp());
         }
@@ -445,6 +468,7 @@ pub fn send(mut game: ResMut<Game>, time: Res<Time>) {
         // Keep short presses until they have been sent.
         fire: controls.fire() || pending.fire,
         reload: controls.reload() || pending.reload,
+        jump: controls.jump() || pending.jump,
         select: selected.or(pending.select),
     };
     if game.snapshot.is_none() || game.since_send < SEND_INTERVAL {

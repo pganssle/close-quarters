@@ -485,14 +485,16 @@ pub fn update(
     }
 
     // Face space looks along +z, the simulation's yaw 0 along -z.
-    **placed.p0() = Transform::from_translation(sim::world::eye(game.pos))
+    **placed.p0() = Transform::from_translation(sim::world::eye(game.pos) + Vec3::Y * game.height)
         .with_rotation(Quat::from_rotation_y(game.yaw + PI));
 
     let wanted = if shell::designing() { 1.0 } else { 0.0 };
     *distance += (wanted - *distance) * (1.0 - (-time.delta_secs() / 0.18).exp());
+    // The camera is a little slow to follow a jump.
+    let lag = Vec3::NEG_Y * game.rise * 0.011;
     let near = Vec3::new(0.0, 0.0, CAMERA_DISTANCE);
-    **placed.p4() = Transform::from_translation(near.lerp(FAR_CAMERA, *distance)).looking_at(
-        Vec3::new(0.0, -0.018, 0.0).lerp(FAR_CAMERA.with_z(0.0), *distance),
+    **placed.p4() = Transform::from_translation(near.lerp(FAR_CAMERA, *distance) + lag).looking_at(
+        Vec3::new(0.0, -0.018, 0.0).lerp(FAR_CAMERA.with_z(0.0), *distance) + lag,
         Vec3::Y,
     );
 

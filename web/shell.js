@@ -277,6 +277,7 @@ window.shell = (() => {
   let firing = false;
   let clicked = false;
   let reload = false;
+  let jump = false;
   let select = -1;
   let heldWeapon = 1;
   let owned = [];
@@ -331,7 +332,7 @@ window.shell = (() => {
     if (/^(Tab|Space|Arrow)/.test(event.code)) event.preventDefault();
     if (event.repeat) return;
     held.add(event.code);
-    if (event.code === "Space") clicked = true;
+    if (event.code === "Space") jump = true;
     if (event.code === "KeyR") reload = true;
     if (/^Digit[1-4]$/.test(event.code)) select = Number(event.code.at(-1)) - 1;
     if (event.code === "Tab") showScores();
@@ -357,12 +358,13 @@ window.shell = (() => {
       y: axis(["KeyW", "ArrowUp"], ["KeyS", "ArrowDown"]),
       turn: turned + axis(["ArrowLeft"], ["ArrowRight"]) * seconds * 2.2,
       sprint: held.has("ShiftLeft") || held.has("ShiftRight"),
-      fire: firing || clicked || held.has("Space"),
+      fire: firing || clicked,
       reload,
+      jump: jump || held.has("Space"),
       select,
     };
     turned = 0;
-    clicked = reload = false;
+    clicked = reload = jump = false;
     select = -1;
     return controls;
   }
@@ -699,6 +701,11 @@ window.shell = (() => {
       bump(to) {
         tone(to, 0, 1.0, 0.12, "sine", vary(120), 45);
         voice(to, 0.05, 0.4, 0.12, 150, 110, [450, 800]);
+      },
+      jump: (to) => voice(to, 0, 0.3, 0.1, vary(150), 210, [500, 1000]),
+      land(to) {
+        tone(to, 0, 0.8, 0.1, "sine", vary(100), 45);
+        hiss(to, 0, 0.4, 0.09, "lowpass", vary(900), 250);
       },
       "step-concrete": (to) => hiss(to, 0, 0.4, 0.06, "lowpass", vary(1100), 300),
       "step-grass"(to) {

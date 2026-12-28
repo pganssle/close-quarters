@@ -13,6 +13,9 @@ use glam::Vec2;
 
 const WALK_SPEED: f32 = 3.6;
 const SPRINT_FACTOR: f32 = 1.6;
+/// Enough to get onto a crate, in metres per second.
+const JUMP_SPEED: f32 = 5.2;
+const GRAVITY: f32 = 13.0;
 /// Seconds of sprinting in a full tank, and seconds to refill it.
 const SPRINT_DRAIN: f32 = 4.0;
 const SPRINT_REFILL: f32 = 6.0;
@@ -54,7 +57,12 @@ struct Player {
     /// that a click shorter than a step still counts.
     clicked: bool,
     reload_pressed: bool,
+    jump_pressed: bool,
     pos: Vec2,
+    /// Of the feet above the floor.
+    height: f32,
+    /// Upward speed.
+    rise: f32,
     yaw: f32,
     health: f32,
     weapon: Weapon,
@@ -161,6 +169,7 @@ impl World {
         }
         p.clicked |= input.fire && !p.input.fire;
         p.reload_pressed |= input.reload;
+        p.jump_pressed |= input.jump;
         let select = input.select.or(p.input.select);
         p.input = Input { select, ..input };
         p.input_age = 0.0;
@@ -206,6 +215,7 @@ impl World {
             let p = &mut self.players[i];
             p.clicked = false;
             p.reload_pressed = false;
+            p.jump_pressed = false;
             p.input.select = None;
         }
     }
@@ -230,6 +240,7 @@ impl World {
                     look: p.look,
                     bot: p.brain.is_some(),
                     pos: p.pos,
+                    height: p.height,
                     yaw: p.yaw,
                     health: p.health,
                     weapon: p.weapon,
@@ -262,7 +273,10 @@ impl World {
             input_age: 0.0,
             clicked: false,
             reload_pressed: false,
+            jump_pressed: false,
             pos: Vec2::ZERO,
+            height: 0.0,
+            rise: 0.0,
             yaw: 0.0,
             health: 0.0,
             weapon: Weapon::Pistol,
@@ -342,6 +356,8 @@ impl World {
         let center = self.map.size.as_vec2() * crate::map::TILE / 2.0;
         let p = &mut self.players[i];
         p.pos = pos;
+        p.height = 0.0;
+        p.rise = 0.0;
         p.yaw = crate::yaw_towards(center - pos);
         p.input.yaw = p.yaw;
         p.health = MAX_HEALTH;
@@ -409,7 +425,7 @@ impl World {
             * if sprinting { SPRINT_FACTOR } else { 1.0 }
             * self.map.floor_at(p.pos).speed_factor();
         let step = (right(p.yaw) * walk.x + forward(p.yaw) * walk.y) * speed * dt;
-        let (pos, blocked) = self.map.slide(p.pos, step);
+        let (pos, blocked) = self.map.slide(p.pos, step, p.height);
         p.pos = pos;
         p.bump_cooldown = (p.bump_cooldown - dt).max(0.0);
         if moving && blocked > 0.6 {
@@ -420,18 +436,39 @@ impl World {
             p.bump_cooldown = 0.4;
         }
 
-        let (id, mut pos) = (p.id, p.pos);
+        let (id, mut pos, height) = (p.id, p.pos, p.height);
         for other in self.players.iter().filter(|o| o.alive() && o.id != id) {
             let away = pos - other.pos;
             let gap = away.length();
             if gap < PLAYER_RADIUS * 2.0 && gap > 1e-4 {
                 pos = self
                     .map
-                    .slide(pos, away / gap * (PLAYER_RADIUS * 2.0 - gap))
+                    .slide(pos, away / gap * (PLAYER_RADIUS * 2.0 - gap), height)
                     .0;
             }
         }
         self.players[i].pos = pos;
+        self.jump(i, dt);
+    }
+
+    fn jump(&mut self, i: usize, dt: f32) {
+        let p = &mut self.players[i];
+        let ground = self.map.ground(p.pos);
+        if p.height <= ground && p.rise <= 0.0 && (p.jump_pressed || p.input.jump) {
+            p.rise = JUMP_SPEED;
+            self.events.push(Event::Jumped { by: p.id });
+        } else if p.height <= ground && p.rise <= 0.0 {
+            // Up a crate that was all but cleared.
+            p.height = ground;
+            return;
+        }
+        p.height += p.rise * dt - GRAVITY * dt * dt / 2.0;
+        p.rise -= GRAVITY * dt;
+        if p.height <= ground && p.rise <= 0.0 {
+            p.height = ground;
+            p.rise = 0.0;
+            self.events.push(Event::Landed { by: p.id });
+        }
     }
 
     fn handle_weapon(&mut self, i: usize, dt: f32) {
@@ -553,6 +590,7 @@ impl World {
         });
         if p.health == 0.0 {
             p.deaths += 1;
+            p.height = self.map.ground(p.pos);
             p.respawn = RESPAWN_DELAY;
             p.reload_left = None;
             self.players[attacker].kills += 1;
@@ -902,6 +940,75 @@ mod tests {
         run(&mut w, 0.5);
         assert_eq!(w.players[0].pos, stopped);
         assert!((w.players[0].yaw - yaw).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_jump_goes_up_once_and_comes_back_down() {
+        let (mut w, a, _) = duel();
+        w.take_events();
+        let jump = Input {
+            jump: true,
+            ..Input::default()
+        };
+        w.set_input(a, jump);
+        // The key is released before the next step, and still counts.
+        w.set_input(a, Input::default());
+        let mut highest: f32 = 0.0;
+        for _ in 0..(1.0 / DT) as usize {
+            w.step(DT);
+            highest = highest.max(w.players[0].height);
+        }
+        assert!(highest > 0.95 && highest < 1.15, "{highest}");
+        assert_eq!(w.players[0].height, 0.0);
+        let events = w.take_events();
+        let count = |e: Event| events.iter().filter(|x| **x == e).count();
+        assert_eq!(count(Event::Jumped { by: a }), 1);
+        assert_eq!(count(Event::Landed { by: a }), 1);
+    }
+
+    #[test]
+    fn crates_stop_walkers_but_not_jumpers() {
+        for first_map in 0..Map::COUNT {
+            let map = Map::load(first_map);
+            // A crate with floor on both sides.
+            let floor = |x, y| map.walkable(glam::IVec2::new(x, y));
+            let (x, y) = (0..map.size.y)
+                .flat_map(|y| (1..map.size.x - 1).map(move |x| (x, y)))
+                .find(|&(x, y)| {
+                    map.tile(glam::IVec2::new(x, y)) == crate::map::Tile::Crate
+                        && floor(x - 1, y)
+                        && floor(x + 1, y)
+                })
+                .expect("every map has a free-standing crate");
+            let center = |x| crate::map::tile_center(glam::IVec2::new(x, y));
+            for jump in [false, true] {
+                let mut w = World::new(Config {
+                    fill_to: 0,
+                    match_seconds: 1e6,
+                    first_map,
+                    seed: 1,
+                });
+                let id = w.join("a", [0; 14]);
+                w.players[0].pos = center(x - 1);
+                let mut on_top = false;
+                for _ in 0..(2.0 / DT) as usize {
+                    let input = Input {
+                        walk: Vec2::Y,
+                        yaw: crate::yaw_towards(Vec2::X),
+                        jump,
+                        ..Input::default()
+                    };
+                    w.set_input(id, input);
+                    w.step(DT);
+                    let p = &w.players[0];
+                    on_top |= p.pos.distance(center(x)) < 0.9;
+                    let feet = p.height >= w.map.ground(p.pos) - 1e-4;
+                    assert!(feet, "map {first_map}: inside a crate");
+                }
+                assert_eq!(on_top, jump, "map {first_map}");
+                assert_eq!(w.players[0].pos.x > center(x).x + 1.0, jump);
+            }
+        }
     }
 
     #[test]
