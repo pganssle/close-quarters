@@ -117,7 +117,7 @@ canvas { display: block; outline: none; }
 #wake { margin-top: 8px; }
 #dark { position: fixed; inset: 0; background: #000; opacity: 0; pointer-events: none; transition: opacity 2.5s; }
 #dark.shut { opacity: 1; }
-.tutorial #clock, .tutorial #feed, .tutorial #announcement, .tutorial #slots li:not(.owned) { display: none; }
+.tutorial #clock, .tutorial #link, .tutorial #condition, .tutorial #feed, .tutorial #announcement, .tutorial #slots li:not(.owned) { display: none; }
 #match-options { border: 0; margin: 16px 0 0; padding: 0; }
 #match-options label { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
 #match-options select { background: #1a2428; color: var(--ink); padding: 6px 8px; font-size: 1rem; }
