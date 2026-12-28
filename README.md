@@ -49,4 +49,10 @@ Add `?pose=fear` (or calm, pain, joy, aim, fire, left, wrecked, dead) and
 ## Tests
 
     cargo test -p sim -p face
-    node --test tests/
+    node --test tests/*
+
+## Deployment
+
+`.github/workflows/pages.yml` runs the tests on every push to `main`, and then
+builds the game and deploys it to GitHub Pages. In the repository's settings,
+the source for Pages has to be "GitHub Actions".
