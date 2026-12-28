@@ -32,7 +32,6 @@ PACKS: Mapping[str, str] = {
     "wind": "wind",
     "man": "15-vocal-male-strainhurtpainjump-sounds",
     "dying": "grunts-male-death-and-pain",
-    "woman": "female-hurt-grunts-groans",
     "laughter": "do-you-remember-laughter",
     "breath": "breathing-tired",
 }
@@ -61,17 +60,18 @@ def shot(file: str, at: float, length: float) -> Cut:
     return Cut(f"{GUNS}/{file}", at - 0.012, length, length * 0.6)
 
 
-def voices(pack: str, *numbers: int) -> tuple[Cut, ...]:
-    return tuple(Cut(f"{pack}/slightscream-{n:02}.flac", 0.03) for n in numbers)
+# Recordings of women in pain are mostly not meant for this kind of game. Men's,
+# played faster, are short and sound hurt.
+WOMAN = 1.22
 
 
-def dying(*spans: tuple[float, float]) -> tuple[Cut, ...]:
-    return tuple(Cut("dying/death pain grunts.wav", a - 0.03, b - a + 0.1) for a, b in spans)
+def cries(*numbers: int, speed: float = 1.0) -> tuple[Cut, ...]:
+    return tuple(Cut(f"man/slightscream-{n:02}.flac", 0.03, speed=speed) for n in numbers)
 
 
-def woman(*spans: tuple[float, float]) -> tuple[Cut, ...]:
-    file = "woman/female_hurt_grunts_groans_1.ogg"
-    return tuple(Cut(file, a - 0.03, b - a + 0.1) for a, b in spans)
+def dying(*spans: tuple[float, float], speed: float = 1.0) -> tuple[Cut, ...]:
+    file = "dying/death pain grunts.wav"
+    return tuple(Cut(file, a - 0.03, b - a + 0.1, speed=speed) for a, b in spans)
 
 
 def laughs(speed: float) -> tuple[Cut, ...]:
@@ -119,15 +119,15 @@ SOUNDS: Mapping[str, tuple[Cut | Loop, ...]] = {
     "step-grass": tuple(Cut(f"steps/Fantozzi-Sand{s}.flac") for s in ("L1", "L2", "L3", "R1", "R2", "R3")),
     "step-metal": tuple(Cut(f"metal/metal_steps_{n:02}.wav") for n in (6, 7, 9, 10, 11, 23, 24, 25)),
     "step-water": tuple(Cut(f"water/splash_{n:02}.ogg", 0, 0.5, 0.2) for n in (6, 8, 14, 15)),
-    "hurt-man": voices("man", 1, 3, 6, 8),
-    "yelp-man": voices("man", 2, 4, 9, 13),
-    "jump-man": voices("man", 11),
+    "hurt-man": cries(1, 3, 6, 8),
+    "yelp-man": cries(2, 4, 9, 13),
+    "jump-man": cries(11),
     "fall-man": dying((8.36, 9.06), (27.59, 28.44), (31.52, 32.47), (40.41, 41.0)),
     "chuckle-man": laughs(1.0),
-    "hurt-woman": woman((0.44, 1.09), (2.10, 2.67), (7.35, 8.05)),
-    "yelp-woman": woman((3.72, 4.09), (2.10, 2.67), (11.70, 12.51)),
-    "jump-woman": woman((3.72, 3.95)),
-    "fall-woman": woman((4.96, 6.07), (9.39, 10.26)),
+    "hurt-woman": cries(1, 6, 8, 14, speed=WOMAN),
+    "yelp-woman": cries(2, 7, 9, 12, speed=WOMAN),
+    "jump-woman": cries(11, speed=WOMAN),
+    "fall-woman": dying((8.36, 9.06), (27.59, 28.44), (40.41, 41.0), speed=WOMAN),
     "chuckle-woman": laughs(1.3),
     "sigh": (Cut("breath/breathing tired.wav", 0.0, 1.5, 0.4),),
     "wind-loop": (Loop("wind/Wind.ogg", 5),),

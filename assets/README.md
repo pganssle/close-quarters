@@ -19,7 +19,6 @@ the same list under "Credits", in `web/index.html`, so change both.
 - [Wind](https://opengameart.org/content/wind) by IgnasD
 - [15 vocal male strain/hurt/pain/jump sounds](https://opengameart.org/content/15-vocal-male-strainhurtpainjump-sounds) by qubodup
 - [Grunts of male death and pain](https://opengameart.org/content/grunts-male-death-and-pain) by thebardofblasphemy
-- [Female Hurt Grunts & Groans](https://opengameart.org/content/female-hurt-grunts-groans) by Nocturnal_Vanguard
 - [Do you remember laughter?](https://opengameart.org/content/do-you-remember-laughter) by Supergeek
 - [Breathing Tired](https://opengameart.org/content/breathing-tired) by mikeask
 
