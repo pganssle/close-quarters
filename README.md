@@ -22,8 +22,12 @@ You'll have to watch their back yourself.
 
 ## Campaign
 
-Read the [story bible](docs/story-bible.md) and the [six mission outlines](docs/campaign.md)
-for the planned single-player campaign. Both contain spoilers.
+Get Corporal Ren Vale through six missions, from the armoury to the exchange.
+The browser remembers which one you have reached.
+
+The [story bible](docs/story-bible.md) and the [mission outlines](docs/campaign.md)
+contain spoilers. The missions themselves are data, in
+`crates/sim/src/campaign/missions.rs`.
 
 ## Multiplayer
 
