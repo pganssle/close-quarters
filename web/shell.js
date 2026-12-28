@@ -445,7 +445,8 @@ window.shell = (() => {
   let paused = false;
 
   const playing = () => $("menu").hidden;
-  const touching = matchMedia("(hover: none) and (pointer: coarse)").matches;
+  /** Whether the player uses a touch screen. Follows what they do. */
+  let touching = false;
   /** Whether the thumbs are in control, on a screen without a mouse. */
   let thumbs = false;
   const inControl = () => thumbs || document.pointerLockElement === canvas;
@@ -519,23 +520,47 @@ window.shell = (() => {
     awake = null;
     showControls();
   }
-  if (touching) {
-    document.documentElement.classList.add("touching");
-    $("take").textContent = "Tap to take control";
-    upright.addEventListener("change", () => {
-      touch.release();
-      if (thumbs) paused = upright.matches;
-    });
-    document.addEventListener("visibilitychange", () => {
-      if (!document.hidden) return;
-      if (playing()) letGo();
-      sound.suspend();
-    });
-    $("clock").addEventListener("click", () => {
-      scoring = !scoring;
-      showScores();
+  function showHelp(which) {
+    for (const kind of ["keys", "touch"]) {
+      const shown = kind === which;
+      $(`${kind}-help`).hidden = !shown;
+      $(`${kind}-tab`).setAttribute("aria-selected", shown);
+      $(`${kind}-tab`).tabIndex = shown ? 0 : -1;
+    }
+  }
+  for (const [kind, other] of [["keys", "touch"], ["touch", "keys"]]) {
+    $(`${kind}-tab`).addEventListener("click", () => showHelp(kind));
+    $(`${kind}-tab`).addEventListener("keydown", (event) => {
+      if (!/^Arrow(Left|Right)$/.test(event.code)) return;
+      showHelp(other);
+      $(`${other}-tab`).focus();
     });
   }
+  function useTouch(on) {
+    touching = on;
+    document.documentElement.classList.toggle("touching", on);
+    $("take").textContent = on ? "Tap to take control" : "Click to take control";
+    showHelp(on ? "touch" : "keys");
+  }
+  useTouch(matchMedia("(pointer: coarse)").matches);
+  // Some phones claim to have a mouse, and some laptops have both.
+  document.addEventListener("pointerdown", (event) => {
+    const on = event.pointerType === "touch";
+    if (on !== touching && !inControl()) useTouch(on);
+  }, { capture: true });
+  upright.addEventListener("change", () => {
+    touch.release();
+    if (thumbs) paused = upright.matches;
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (!touching || !document.hidden) return;
+    if (playing()) letGo();
+    sound.suspend();
+  });
+  $("clock").addEventListener("click", () => {
+    scoring = !scoring;
+    showScores();
+  });
   /** Known once the game has settled on the size of its picture. */
   let resolution = null;
   let drawn = 0;

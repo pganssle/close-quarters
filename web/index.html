@@ -96,12 +96,20 @@
   <label class="check"><input id="headphones-on" type="checkbox"> I'm wearing headphones</label>
   <label class="check"><input id="interference-on" type="checkbox"> Flicker and interference</label>
   <h3>Controls</h3>
-  <dl class="touch-only">
+  <div class="tabs" role="tablist" aria-label="Controls">
+    <button type="button" role="tab" id="keys-tab" aria-controls="keys-help">Keyboard and mouse</button>
+    <button type="button" role="tab" id="touch-tab" aria-controls="touch-help">Touch</button>
+  </div>
+  <dl id="touch-help" role="tabpanel" aria-labelledby="touch-tab">
     <dt>Left thumb</dt><dd>Move (push further to run)</dd>
-    <dt>Right thumb</dt><dd>Turn</dd>
-    <dt>Timer</dt><dd>Tap for scores</dd>
+    <dt>Right thumb</dt><dd>Turn, also from the Fire button</dd>
+    <dt>Fire</dt><dd>Shoot, or use what is in front of you</dd>
+    <dt>Duck</dt><dd>Tap to go down, tap to get up</dd>
+    <dt>Swap</dt><dd>Next weapon</dd>
+    <dt>Heal</dt><dd>Use a med pack</dd>
+    <dt>Timer</dt><dd>Scores</dd>
   </dl>
-  <dl class="mouse-only">
+  <dl id="keys-help" role="tabpanel" aria-labelledby="keys-tab">
     <dt>Mouse, ← →</dt><dd>Turn</dd>
     <dt>W A S D, ↑ ↓</dt><dd>Move</dd>
     <dt>W W, ↑ ↑</dt><dd>Run (hold the second)</dd>

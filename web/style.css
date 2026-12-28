@@ -176,6 +176,9 @@ canvas { display: block; outline: none; }
 :is(#settings, #credits)::backdrop { background: #0008; }
 #settings input { width: 100%; accent-color: var(--accent); }
 :is(#settings, #credits) h3 { margin: 18px 0 8px; font-size: 1.15rem; }
+.tabs { display: flex; gap: 4px; margin-bottom: 12px; }
+#settings .tabs button { flex: 1; padding: 7px 10px; font-size: 1.05rem; border-bottom: 2px solid transparent; }
+#settings .tabs button[aria-selected=true] { border-color: var(--accent); background: #e6eef03d; }
 #settings dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 24px; margin: 0 0 18px; }
 #settings dt { font-weight: 600; }
 #settings dd { margin: 0; color: var(--dim); }
