@@ -201,6 +201,19 @@ impl Game {
     }
 
     /// Catches up with the gates the host has opened.
+    /// Tells the radar what the map looks like.
+    fn show_map(&self) {
+        let tiles: Vec<u8> = (0..self.map.size.y)
+            .flat_map(|z| (0..self.map.size.x).map(move |x| IVec2::new(x, z)))
+            .map(|at| match self.map.tile(at) {
+                Tile::Floor(_) => 0,
+                Tile::Wall => 1,
+                Tile::Crate => 2,
+            })
+            .collect();
+        shell::radar_map(self.map.size.x, &tiles);
+    }
+
     fn open_gates(&mut self, open: &[bool], quietly: bool) {
         for (i, open) in open.iter().enumerate() {
             if !open || i >= self.map.gates.len() || self.map.gate_open(i) {
@@ -208,6 +221,7 @@ impl Game {
             }
             self.map.open_gate(i);
             self.map_version += 1;
+            self.show_map();
             if !quietly {
                 let at = tile_center(self.map.gates[i]);
                 self.sound_at("gate", at, 1.0);
@@ -535,15 +549,7 @@ pub fn receive(
                 game.map_version += 1;
                 game.strides.clear();
                 game.spotted.clear();
-                let tiles: Vec<u8> = (0..game.map.size.y)
-                    .flat_map(|z| (0..game.map.size.x).map(move |x| IVec2::new(x, z)))
-                    .map(|at| match game.map.tile(at) {
-                        Tile::Floor(_) => 0,
-                        Tile::Wall => 1,
-                        Tile::Crate => 2,
-                    })
-                    .collect();
-                shell::radar_map(game.map.size.x, &tiles);
+                game.show_map();
                 game.asleep = game.in_tutorial();
                 game.stirred = 0.0;
             }
@@ -636,7 +642,8 @@ pub fn send(mut game: ResMut<Game>, time: Res<Time>) {
     game.since_send += time.delta_secs();
     if game.asleep {
         game.stirred += controls.turn().abs();
-        let pressed = controls.x() != 0.0 || controls.y() != 0.0 || controls.fire();
+        let pressed =
+            controls.x() != 0.0 || controls.y() != 0.0 || controls.fire() || controls.jump();
         // The mouse always moves a little after the click that started this.
         if !pressed && game.stirred < 0.4 {
             return;
