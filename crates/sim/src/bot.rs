@@ -4,7 +4,7 @@
 //! are going, so bots react slowly, turn slowly and aim with a wandering error.
 
 use crate::{
-    Input, Map, PlayerId, bearing,
+    Input, Map, PlayerId, Stand, bearing,
     map::PickupKind,
     rng::Rng,
     weapon::{Slot, Weapon},
@@ -37,12 +37,15 @@ pub struct Senses<'a> {
     pub map: &'a Map,
     pub pickups: &'a [bool],
     pub pos: Vec2,
+    pub stand: Stand,
+    /// Reloading.
+    pub busy: bool,
     pub yaw: f32,
     pub health: f32,
     pub weapon: Weapon,
     pub slots: &'a [Slot; 4],
     /// Living opponents.
-    pub enemies: &'a [(PlayerId, Vec2)],
+    pub enemies: &'a [(PlayerId, Stand)],
     /// The nearest gunshot or attacker noticed since the last decision.
     pub noise: Option<Vec2>,
 }
@@ -59,12 +62,13 @@ impl Brain {
         let visible = s
             .enemies
             .iter()
-            .filter(|(_, at)| {
+            .filter(|(_, stand)| {
+                let at = &stand.pos;
                 at.distance(s.pos) < SIGHT
                     && bearing(s.pos, s.yaw, *at).abs() < FIELD_OF_VIEW / 2.0
-                    && s.map.can_see(s.pos, *at)
+                    && s.map.sees(&s.stand, stand)
             })
-            .min_by(|a, b| a.1.distance(s.pos).total_cmp(&b.1.distance(s.pos)));
+            .min_by(|a, b| a.1.pos.distance(s.pos).total_cmp(&b.1.pos.distance(s.pos)));
 
         let mut input = Input {
             yaw: s.yaw,
@@ -72,7 +76,7 @@ impl Brain {
             ..Input::default()
         };
         match visible {
-            Some(&(id, at)) => {
+            Some(&(id, Stand { pos: at, .. })) => {
                 if self.target != Some(id) {
                     self.target = Some(id);
                     self.seen_for = 0.0;
@@ -87,6 +91,10 @@ impl Brain {
                 self.target = None;
                 self.travel(s, rng, &mut input, dt);
             }
+        }
+        input.duck = s.busy && s.map.has_cover(s.pos);
+        if input.duck {
+            input.walk = Vec2::ZERO;
         }
         input
     }

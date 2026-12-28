@@ -21,6 +21,7 @@ pub struct Situation {
     /// Walking speed relative to a normal walk.
     pub speed: f32,
     pub reloading: bool,
+    pub ducking: bool,
     pub threat: Option<Threat>,
 }
 
@@ -336,7 +337,9 @@ impl Mood {
             teeth: (effort * 0.9 + pain * 0.7 + (fear - 0.45).max(0.0) * 1.2).clamp(0.0, 1.0),
             head: Vec3::new(
                 turn,
-                -tired * 0.08 + if now.reloading { -0.16 } else { 0.0 },
+                -tired * 0.08 + if now.reloading { -0.16 } else { 0.0 }
+                    // Hunched, with the chin on the chest.
+                    - if now.ducking { 0.1 } else { 0.0 },
                 annoyance * 0.08 - joy * 0.06,
             ),
             shake: Vec3::ZERO,
@@ -406,6 +409,7 @@ mod tests {
         breath: 1.0,
         speed: 0.0,
         reloading: false,
+        ducking: false,
         threat: None,
     };
 

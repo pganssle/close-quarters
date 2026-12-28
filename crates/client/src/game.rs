@@ -8,7 +8,8 @@ use crate::{
 use bevy::prelude::*;
 use face::{Look, Mood, RANDOM, Situation, Stimulus, Threat};
 use sim::{
-    ClientMsg, Event, Input, Map, PlayerId, PlayerView, ServerMsg, Snapshot, Weapon, bearing,
+    ClientMsg, Event, Input, Map, PlayerId, PlayerView, ServerMsg, Snapshot, Stand, Weapon,
+    bearing,
     map::{Floor, PickupKind, TILE, Tile},
     protocol,
 };
@@ -34,7 +35,8 @@ pub struct Game {
     pub yaw: f32,
     /// Smoothed position of the avatar.
     pub pos: Vec2,
-    /// Of the feet above the floor.
+    /// Of the avatar above where it is when standing on the floor. Negative
+    /// when it ducks.
     pub height: f32,
     /// Upward speed, smoothed.
     pub rise: f32,
@@ -107,8 +109,17 @@ impl Game {
         }
     }
 
-    fn sees(&self, at: Vec2) -> bool {
-        self.bearing(at).abs() < face::PERIPHERY && self.map.can_see(self.pos, at)
+    /// Where the avatar is, as shown.
+    fn stand(&self) -> Stand {
+        Stand {
+            pos: self.pos,
+            ..self.own_view().map(PlayerView::stand).unwrap_or_default()
+        }
+    }
+
+    fn sees(&self, other: &PlayerView) -> bool {
+        self.bearing(other.pos).abs() < face::PERIPHERY
+            && self.map.sees(&self.stand(), &other.stand())
     }
 
     fn spot(&mut self, id: PlayerId, at: Vec2) {
@@ -118,7 +129,7 @@ impl Game {
 
     /// The enemy the avatar's eyes are on.
     fn threat(&self) -> Option<Threat> {
-        let seen = |p: &&PlayerView| p.alive() && self.sees(p.pos);
+        let seen = |p: &&PlayerView| p.alive() && self.sees(p);
         // Prefer whoever is closest to the line of fire: that is who the
         // player is trying to aim at. Distance decides between equals.
         let urgency = |p: &PlayerView| self.bearing(p.pos).abs() + p.pos.distance(self.pos) * 0.04;
@@ -128,7 +139,7 @@ impl Game {
             .map(|p| Threat {
                 bearing: self.bearing(p.pos),
                 distance: p.pos.distance(self.pos),
-                on_target: sim::world::on_target(&self.map, self.pos, self.yaw, p.pos),
+                on_target: sim::world::on_target(&self.map, &self.stand(), self.yaw, &p.stand()),
             })
     }
 
@@ -148,6 +159,7 @@ impl Game {
             breath: snapshot.own.sprint,
             speed: self.speed / 3.6,
             reloading: snapshot.own.reloading.is_some(),
+            ducking: own.duck > 0.5,
             threat: self.threat(),
         }
     }
@@ -182,7 +194,7 @@ impl Game {
         players
             .iter()
             .find(|p| p.id == id)
-            .map_or(0.0, |p| p.height)
+            .map_or(0.0, |p| p.height - p.duck * sim::DUCK_DEPTH)
     }
 
     /// The city is under fire. `way` is an angle around the avatar.
@@ -357,18 +369,19 @@ impl Game {
             let in_the_air = p.height > self.map.ground(p.pos) + 0.05;
             if walked > STRIDE && !in_the_air {
                 walked -= STRIDE;
-                steps.push((p.id, p.pos));
+                steps.push((p.id, p.pos, p.duck));
             }
             self.strides.push((p.id, p.pos, walked));
         }
-        for (id, at) in steps {
+        for (id, at, duck) in steps {
             let name = match self.map.floor_at(at) {
                 Floor::Concrete => "step-concrete",
                 Floor::Grass => "step-grass",
                 Floor::Metal => "step-metal",
                 Floor::Water => "step-water",
             };
-            self.sound_at(name, at, if id == self.me { 0.45 } else { 1.0 });
+            let volume = if id == self.me { 0.45 } else { 1.0 };
+            self.sound_at(name, at, volume * (1.0 - 0.65 * duck));
         }
     }
 }
@@ -434,7 +447,10 @@ pub fn receive(mut game: ResMut<Game>, time: Res<Time>) {
     game.flash *= (-dt / 0.05).exp();
     game.shake *= (-dt / 0.35).exp();
     game.far_flash.1 *= (-dt / 0.06).exp();
-    if let Some((target, height)) = game.own_view().map(|p| (p.pos, p.height)) {
+    if let Some((target, height)) = game
+        .own_view()
+        .map(|p| (p.pos, p.height - p.duck * sim::DUCK_DEPTH))
+    {
         let before = game.pos;
         // Snapshots arrive at half the frame rate or less; glide between them.
         game.pos = before.lerp(target, 1.0 - (-dt / 0.05).exp());
@@ -468,7 +484,7 @@ pub fn radar(mut game: ResMut<Game>, time: Res<Time>) {
         .retain(|(id, _, age)| *age < RADAR_MEMORY && !gone.contains(id));
     let seen: Vec<_> = game
         .opponents()
-        .filter(|p| alive && p.alive() && game.sees(p.pos))
+        .filter(|p| alive && p.alive() && game.sees(p))
         .map(|p| (p.id, p.pos))
         .collect();
     for (id, at) in seen {
@@ -501,6 +517,7 @@ pub fn send(mut game: ResMut<Game>, time: Res<Time>) {
         fire: controls.fire() || pending.fire,
         reload: controls.reload() || pending.reload,
         jump: controls.jump() || pending.jump,
+        duck: controls.duck(),
         select: selected.or(pending.select),
     };
     if game.snapshot.is_none() || game.since_send < SEND_INTERVAL {

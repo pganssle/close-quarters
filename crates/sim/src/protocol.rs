@@ -10,7 +10,7 @@ pub type Look = [u8; 14];
 
 /// Bumped whenever a message changes shape, so that two browsers holding
 /// different versions of the page find out instead of misreading bytes.
-pub const VERSION: u16 = 3;
+pub const VERSION: u16 = 4;
 
 pub const MAX_NAME_CHARS: usize = 16;
 
@@ -25,6 +25,7 @@ pub struct Input {
     pub fire: bool,
     pub reload: bool,
     pub jump: bool,
+    pub duck: bool,
     pub select: Option<Weapon>,
 }
 
@@ -87,6 +88,8 @@ pub struct PlayerView {
     pub pos: Vec2,
     /// Of the feet above the floor.
     pub height: f32,
+    /// 0 standing, 1 fully ducked.
+    pub duck: f32,
     pub yaw: f32,
     pub health: f32,
     pub weapon: Weapon,
@@ -97,6 +100,14 @@ pub struct PlayerView {
 impl PlayerView {
     pub fn alive(&self) -> bool {
         self.health > 0.0
+    }
+
+    pub fn stand(&self) -> crate::Stand {
+        crate::Stand {
+            pos: self.pos,
+            height: self.height,
+            duck: self.duck,
+        }
     }
 }
 
@@ -182,6 +193,7 @@ mod tests {
             fire: false,
             reload: true,
             jump: true,
+            duck: true,
             select: Some(Weapon::Rifle),
         });
         assert_eq!(decode::<ClientMsg>(&encode(&msg)).unwrap(), msg);

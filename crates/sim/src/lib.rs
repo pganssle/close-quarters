@@ -25,6 +25,31 @@ use glam::Vec2;
 pub const PLAYER_RADIUS: f32 = 0.35;
 pub const EYE_HEIGHT: f32 = 1.6;
 pub const MAX_HEALTH: f32 = 100.0;
+/// How much lower a player's head is when fully ducked. Leaves it below the
+/// top of a crate.
+pub const DUCK_DEPTH: f32 = 0.95;
+
+/// Where someone is, as far as seeing and shooting are concerned.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Stand {
+    pub pos: Vec2,
+    /// Of the feet above the floor.
+    pub height: f32,
+    /// 0 standing, 1 fully ducked.
+    pub duck: f32,
+}
+
+impl Stand {
+    /// Height of the eyes. Guns are held about there too.
+    pub fn eyes(&self) -> f32 {
+        self.height + EYE_HEIGHT - self.duck * DUCK_DEPTH
+    }
+
+    /// Height of the top of the head.
+    pub fn top(&self) -> f32 {
+        self.eyes() + 0.1
+    }
+}
 
 /// The direction a yaw faces, as (x, z).
 pub fn forward(yaw: f32) -> Vec2 {

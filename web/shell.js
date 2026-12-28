@@ -350,11 +350,16 @@ window.shell = (() => {
 
   const canvas = $("game");
   const held = new Set();
+  const FORWARD = ["KeyW", "ArrowUp"];
+  /** Milliseconds between two taps that count as one gesture. */
+  const DOUBLE_TAP = 300;
   let turned = 0;
   let firing = false;
   let clicked = false;
   let reload = false;
   let jump = false;
+  let running = false;
+  let lastForward = -Infinity;
   let select = -1;
   let heldWeapon = 1;
   let owned = [];
@@ -411,6 +416,10 @@ window.shell = (() => {
     held.add(event.code);
     if (event.code === "Space") jump = true;
     if (event.code === "KeyR") reload = true;
+    if (FORWARD.includes(event.code)) {
+      running = event.timeStamp - lastForward < DOUBLE_TAP;
+      lastForward = event.timeStamp;
+    }
     if (/^Digit[1-4]$/.test(event.code)) select = Number(event.code.at(-1)) - 1;
     if (event.code === "Tab") showScores();
   });
@@ -432,9 +441,10 @@ window.shell = (() => {
       plus.some((k) => held.has(k)) - minus.some((k) => held.has(k));
     const controls = {
       x: axis(["KeyD"], ["KeyA"]),
-      y: axis(["KeyW", "ArrowUp"], ["KeyS", "ArrowDown"]),
+      y: axis(FORWARD, ["KeyS", "ArrowDown"]),
       turn: turned + axis(["ArrowLeft"], ["ArrowRight"]) * seconds * 2.2,
-      sprint: held.has("ShiftLeft") || held.has("ShiftRight"),
+      sprint: running && FORWARD.some((key) => held.has(key)),
+      duck: held.has("ShiftLeft") || held.has("ShiftRight"),
       fire: firing || clicked,
       reload,
       jump: jump || held.has("Space"),

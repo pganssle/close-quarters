@@ -1,5 +1,6 @@
 use crate::{
-    EYE_HEIGHT, Input, MAX_HEALTH, Map, PLAYER_RADIUS, PlayerId, PlayerView, Snapshot, bearing,
+    EYE_HEIGHT, Input, MAX_HEALTH, Map, PLAYER_RADIUS, PlayerId, PlayerView, Snapshot, Stand,
+    bearing,
     bot::{Brain, Senses},
     forward,
     map::PickupKind,
@@ -26,6 +27,12 @@ const PICKUP_REACH: f32 = 1.0;
 const HIT_RADIUS: f32 = 0.5;
 const KNIFE_ARC: f32 = 1.2;
 const HEALTH_PACK: f32 = 50.0;
+/// Seconds to get all the way down, or back up.
+const DUCK_TIME: f32 = 0.22;
+/// Walking speed when ducked, relative to a normal walk.
+const CREEP: f32 = 0.5;
+/// A crouch steadies the gun.
+const DUCKED_SPREAD: f32 = 0.6;
 const INTERMISSION: f32 = 10.0;
 /// Seconds after which a silent client's last input no longer counts. Browsers
 /// stop running a page in a background tab, possibly with a key held down.
@@ -63,6 +70,7 @@ struct Player {
     height: f32,
     /// Upward speed.
     rise: f32,
+    duck: f32,
     yaw: f32,
     health: f32,
     weapon: Weapon,
@@ -82,6 +90,14 @@ struct Player {
 impl Player {
     fn alive(&self) -> bool {
         self.health > 0.0
+    }
+
+    fn stand(&self) -> Stand {
+        Stand {
+            pos: self.pos,
+            height: self.height,
+            duck: self.duck,
+        }
     }
 
     fn slot(&mut self) -> &mut Slot {
@@ -241,6 +257,7 @@ impl World {
                     bot: p.brain.is_some(),
                     pos: p.pos,
                     height: p.height,
+                    duck: p.duck,
                     yaw: p.yaw,
                     health: p.health,
                     weapon: p.weapon,
@@ -277,6 +294,7 @@ impl World {
             pos: Vec2::ZERO,
             height: 0.0,
             rise: 0.0,
+            duck: 0.0,
             yaw: 0.0,
             health: 0.0,
             weapon: Weapon::Pistol,
@@ -358,6 +376,7 @@ impl World {
         p.pos = pos;
         p.height = 0.0;
         p.rise = 0.0;
+        p.duck = 0.0;
         p.yaw = crate::yaw_towards(center - pos);
         p.input.yaw = p.yaw;
         p.health = MAX_HEALTH;
@@ -370,21 +389,22 @@ impl World {
     }
 
     fn think(&mut self, dt: f32) {
-        let everyone: Vec<(PlayerId, Vec2)> = self
+        let everyone: Vec<(PlayerId, Stand)> = self
             .players
             .iter()
             .filter(|p| p.alive())
-            .map(|p| (p.id, p.pos))
+            .map(|p| (p.id, p.stand()))
             .collect();
         let there: Vec<bool> = self.pickups.iter().map(|left| *left == 0.0).collect();
         for p in &mut self.players {
             if !p.alive() {
                 continue;
             }
+            let stand = p.stand();
             let Some(brain) = &mut p.brain else {
                 continue;
             };
-            let enemies: Vec<(PlayerId, Vec2)> = everyone
+            let enemies: Vec<(PlayerId, Stand)> = everyone
                 .iter()
                 .copied()
                 .filter(|(id, _)| *id != p.id)
@@ -393,6 +413,8 @@ impl World {
                 map: &self.map,
                 pickups: &there,
                 pos: p.pos,
+                stand,
+                busy: p.reload_left.is_some(),
                 yaw: p.yaw,
                 health: p.health,
                 weapon: p.weapon,
@@ -413,7 +435,14 @@ impl World {
         let walk = p.input.walk.clamp_length_max(1.0);
         let moving = walk.length() > 0.1;
 
-        let sprinting = p.input.sprint && moving && walk.y > 0.0 && !p.winded && p.sprint > 0.0;
+        // Being able to duck in the air would be a way to dodge.
+        let down = p.input.duck && p.height <= self.map.ground(p.pos);
+        let change = dt / DUCK_TIME;
+        p.duck = (p.duck + if down { change } else { -change }).clamp(0.0, 1.0);
+        let creeping = p.duck > 0.5;
+
+        let sprinting =
+            p.input.sprint && !creeping && moving && walk.y > 0.0 && !p.winded && p.sprint > 0.0;
         if sprinting {
             p.sprint = (p.sprint - dt / SPRINT_DRAIN).max(0.0);
             p.winded = p.sprint == 0.0;
@@ -423,6 +452,7 @@ impl World {
         }
         let speed = WALK_SPEED
             * if sprinting { SPRINT_FACTOR } else { 1.0 }
+            * if creeping { CREEP } else { 1.0 }
             * self.map.floor_at(p.pos).speed_factor();
         let step = (right(p.yaw) * walk.x + forward(p.yaw) * walk.y) * speed * dt;
         let (pos, blocked) = self.map.slide(p.pos, step, p.height);
@@ -454,7 +484,8 @@ impl World {
     fn jump(&mut self, i: usize, dt: f32) {
         let p = &mut self.players[i];
         let ground = self.map.ground(p.pos);
-        if p.height <= ground && p.rise <= 0.0 && (p.jump_pressed || p.input.jump) {
+        let wanted = (p.jump_pressed || p.input.jump) && !p.input.duck && p.duck < 0.5;
+        if p.height <= ground && p.rise <= 0.0 && wanted {
             p.rise = JUMP_SPEED;
             self.events.push(Event::Jumped { by: p.id });
         } else if p.height <= ground && p.rise <= 0.0 {
@@ -519,17 +550,21 @@ impl World {
     fn shoot(&mut self, i: usize) {
         let shooter = &self.players[i];
         let (by, weapon, from, yaw) = (shooter.id, shooter.weapon, shooter.pos, shooter.yaw);
+        let stand = shooter.stand();
         let spec = weapon.spec();
+        let spread = spec.spread * (1.0 - (1.0 - DUCKED_SPREAD) * stand.duck);
         let mut damage = vec![0.0; self.players.len()];
         let mut ends = Vec::with_capacity(spec.pellets as usize);
         if weapon == Weapon::Knife {
             let victim = self
                 .targets(i)
-                .filter(|(_, at)| {
+                .filter(|(_, target)| {
+                    let at = &target.pos;
                     at.distance(from) < spec.range
                         && bearing(from, yaw, *at).abs() < KNIFE_ARC / 2.0
-                        && self.map.can_see(from, *at)
+                        && self.map.sees(&stand, target)
                 })
+                .map(|(victim, target)| (victim, target.pos))
                 .min_by(|a, b| a.1.distance(from).total_cmp(&b.1.distance(from)));
             if let Some((victim, at)) = victim {
                 damage[victim] = spec.damage;
@@ -537,11 +572,12 @@ impl World {
             }
         } else {
             for _ in 0..spec.pellets {
-                let dir = forward(yaw + self.rng.signed() * spec.spread);
+                let dir = forward(yaw + self.rng.signed() * spread);
                 let wall = self.map.raycast(from, dir, spec.range);
                 let hit = self
                     .targets(i)
-                    .filter_map(|(victim, at)| Some((victim, ray_hit(from, dir, at)?)))
+                    .filter(|(_, target)| self.map.sees(&stand, target))
+                    .filter_map(|(victim, target)| Some((victim, ray_hit(from, dir, target.pos)?)))
                     .filter(|(_, t)| *t < wall)
                     .min_by(|a, b| a.1.total_cmp(&b.1));
                 if let Some((victim, _)) = hit {
@@ -568,13 +604,13 @@ impl World {
         }
     }
 
-    /// Indices and positions of everyone `i` could hit.
-    fn targets(&self, i: usize) -> impl Iterator<Item = (usize, Vec2)> {
+    /// Indices and places of everyone `i` could hit.
+    fn targets(&self, i: usize) -> impl Iterator<Item = (usize, Stand)> {
         self.players
             .iter()
             .enumerate()
             .filter(move |(j, p)| *j != i && p.alive())
-            .map(|(j, p)| (j, p.pos))
+            .map(|(j, p)| (j, p.stand()))
     }
 
     fn hurt(&mut self, victim: usize, attacker: usize, damage: f32, weapon: Weapon) {
@@ -666,8 +702,8 @@ fn ray_hit(from: Vec2, dir: Vec2, at: Vec2) -> Option<f32> {
 
 /// Whether someone at `from` facing `yaw` would hit a player at `at` with a
 /// perfectly accurate shot.
-pub fn on_target(map: &Map, from: Vec2, yaw: f32, at: Vec2) -> bool {
-    ray_hit(from, forward(yaw), at).is_some() && map.can_see(from, at)
+pub fn on_target(map: &Map, from: &Stand, yaw: f32, at: &Stand) -> bool {
+    ray_hit(from.pos, forward(yaw), at.pos).is_some() && map.sees(from, at)
 }
 
 /// Where a player's eyes are, in 3D.
@@ -878,6 +914,65 @@ mod tests {
         w.step(DT);
         assert_eq!(w.players[0].health, 20.0 + HEALTH_PACK);
         assert!(w.pickups[index] > 0.0);
+    }
+
+    /// Two players with a crate between them, right in front of the second.
+    fn behind_a_crate() -> (World, PlayerId, PlayerId) {
+        let (mut w, a, b) = duel();
+        // `S....c....` is the top row of the warehouse.
+        assert_eq!(w.map.tile(IVec2::new(6, 1)), crate::map::Tile::Crate);
+        w.players[0].pos = tile_center(IVec2::new(2, 1));
+        w.players[1].pos = Vec2::new(14.0 + PLAYER_RADIUS, 3.0);
+        (w, a, b)
+    }
+
+    #[test]
+    fn a_crate_covers_those_who_duck() {
+        let (mut w, a, b) = behind_a_crate();
+        let east = crate::yaw_towards(Vec2::X);
+        let (from, to) = (w.players[0].stand(), w.players[1].stand());
+        assert!(on_target(&w.map, &from, east, &to));
+        let duck = Input {
+            yaw: -east,
+            duck: true,
+            ..Input::default()
+        };
+        hold(&mut w, b, duck, 0.5);
+        let to = w.players[1].stand();
+        assert_eq!(to.duck, 1.0);
+        assert!(!on_target(&w.map, &from, east, &to));
+        assert!(!w.map.sees(&to, &from), "cover works both ways");
+        w.set_input(a, fire(east));
+        w.set_input(b, duck);
+        w.step(DT);
+        assert_eq!(w.players[1].health, MAX_HEALTH);
+        // Out in the open, ducking hides nobody.
+        let open = Stand {
+            pos: tile_center(IVec2::new(4, 1)),
+            ..to
+        };
+        assert!(w.map.sees(&from, &open));
+    }
+
+    #[test]
+    fn ducking_is_slow_and_keeps_the_feet_on_the_floor() {
+        let (mut w, a, _) = duel();
+        let creep = Input {
+            walk: Vec2::Y,
+            yaw: crate::yaw_towards(Vec2::X),
+            sprint: true,
+            jump: true,
+            duck: true,
+            ..Input::default()
+        };
+        hold(&mut w, a, creep, 0.5);
+        let before = w.players[0].pos;
+        hold(&mut w, a, creep, 1.0);
+        assert!(w.take_events().is_empty());
+        let walked = w.players[0].pos.distance(before);
+        assert!((walked - WALK_SPEED * CREEP).abs() < 0.1, "{walked}");
+        hold(&mut w, a, Input::default(), 0.5);
+        assert_eq!(w.players[0].duck, 0.0);
     }
 
     #[test]

@@ -69,6 +69,8 @@ canvas { display: block; outline: none; }
 #rounds .spent { opacity: .22; }
 #reload-bar { background: var(--accent); }
 #slots { list-style: none; display: flex; justify-content: flex-end; gap: 14px; margin: 10px 0 0; padding: 0; }
+#packs { margin-top: 4px; color: var(--vital); }
+#packs.none { color: #e6eef04d; }
 #slots li { color: #e6eef04d; }
 #slots li.owned { color: var(--ink); }
 #slots li.held { color: var(--accent); font-weight: 700; }

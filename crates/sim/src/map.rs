@@ -1,6 +1,6 @@
 //! Maps, drawn as text. Each character is one square tile.
 
-use crate::{PLAYER_RADIUS, weapon::Weapon};
+use crate::{PLAYER_RADIUS, Stand, weapon::Weapon};
 use glam::{IVec2, Vec2};
 use std::collections::VecDeque;
 
@@ -325,6 +325,34 @@ impl Map {
                 return t.max(0.0);
             }
         }
+    }
+
+    /// Whether the head of `to` is in view from the eyes of `from`. Unlike
+    /// `can_see`, this takes into account that crates hide those who duck.
+    pub fn sees(&self, from: &Stand, to: &Stand) -> bool {
+        self.can_see(from.pos, to.pos) && !self.covered(from, to)
+    }
+
+    /// Whether a crate is in the way.
+    fn covered(&self, from: &Stand, to: &Stand) -> bool {
+        let (eyes, top) = (from.eyes(), to.top());
+        if eyes.min(top) >= CRATE_HEIGHT {
+            return false;
+        }
+        let steps = (from.pos.distance(to.pos) / 0.1).ceil().max(1.0);
+        (0..=steps as usize).any(|i| {
+            let t = i as f32 / steps;
+            eyes + (top - eyes) * t < CRATE_HEIGHT
+                && self.tile(tile_of(from.pos.lerp(to.pos, t))) == Tile::Crate
+        })
+    }
+
+    /// Whether there is a crate to duck behind right here.
+    pub fn has_cover(&self, pos: Vec2) -> bool {
+        let at = tile_of(pos);
+        [IVec2::X, IVec2::NEG_X, IVec2::Y, IVec2::NEG_Y]
+            .into_iter()
+            .any(|way| self.tile(at + way) == Tile::Crate)
     }
 
     pub fn can_see(&self, from: Vec2, to: Vec2) -> bool {
