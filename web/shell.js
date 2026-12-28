@@ -312,7 +312,7 @@ window.shell = (() => {
     $("join").disabled = Host === null || invited !== null;
     $("join").textContent = Host === null ? "Loading…" : "Start a game";
     if (invited === null) {
-      $("intro").textContent = "Watch their eyes. You control the trigger.";
+      $("intro").textContent = "Get our wounded soldiers home.";
       return;
     }
     $("intro").textContent = "You've been invited to join the fight in Veyra.";
