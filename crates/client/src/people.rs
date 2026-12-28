@@ -83,10 +83,9 @@ const OUTFIT_NORMAL: [(&str, &[u8]); OUTFITS - 1] = photos![
     "male_casualsuit05_normal.jpg",
     "male_worksuit01_normal.jpg",
 ];
-const OTHER: [(&str, &[u8]); 7] = photos![
+const OTHER: [(&str, &[u8]); 6] = photos![
     "skin_normal.jpg",
     "wounds.png",
-    "fur.png",
     "lashes.webp",
     "teeth.jpg",
     "tongue.jpg",
@@ -137,6 +136,28 @@ impl People {
         self.textures.entry(name).or_insert_with(load).clone()
     }
 
+    pub fn weave(&mut self, images: &mut Assets<Image>) -> Handle<Image> {
+        self.textures
+            .entry("twill")
+            .or_insert_with(|| {
+                // Alternating raised warp and weft threads, offset in diagonal rows.
+                let tile = image::RgbaImage::from_fn(128, 128, |x, y| {
+                    let warp = (x / 4 + y / 4) % 4 < 2;
+                    let slope = |i: u32| [-0.40, -0.14, 0.14, 0.40][(i % 4) as usize];
+                    let fuzz = ((x * 179 + y * 53 + x * y * 71) % 101) as f32 * 0.003 - 0.15;
+                    let n = Vec3::new(
+                        slope(x) * if warp { 1.0 } else { 0.22 } + fuzz,
+                        slope(y) * if warp { 0.22 } else { 1.0 } - fuzz,
+                        1.0,
+                    )
+                    .normalize();
+                    image::Rgba([n.x, n.y, n.z, 1.0].map(|v| ((v + 1.0) * 127.5) as u8))
+                });
+                images.add(assets::mipmapped(tile, false))
+            })
+            .clone()
+    }
+
     pub fn wounds(&mut self, images: &mut Assets<Image>) -> Handle<Image> {
         self.texture(OTHER[1], true, images)
     }
@@ -167,45 +188,49 @@ impl People {
             ..photo(texture, 0.6)
         };
         let mut texture = |photo, colors| self.texture(photo, colors, images);
+        let fine_hair = materials.add(StandardMaterial {
+            alpha_mode: AlphaMode::Blend,
+            double_sided: true,
+            cull_mode: None,
+            reflectance: 0.16,
+            perceptual_roughness: 0.76,
+            ..default()
+        });
         Fabric {
             skin: materials.add(StandardMaterial {
-                base_color: rgb(tint),
+                base_color: rgb(if dark { tint * 1.15 } else { tint }),
                 normal_map_texture: Some(texture(OTHER[0], false)),
-                ..photo(texture(skin, true), 0.52)
+                reflectance: 0.44,
+                ..photo(texture(skin, true), 0.535)
             }),
             // The pictures of hair are grey, of about medium brightness.
             hair: materials.add(if look.hair > 0 {
                 let style = look.hair as usize - 1;
                 StandardMaterial {
                     normal_map_texture: Some(texture(HAIR_NORMAL[style], false)),
-                    reflectance: 0.1,
+                    reflectance: 0.21,
                     perceptual_roughness: 0.62,
-                    ..strands(texture(HAIR[style], true), hair_color * 2.0)
+                    ..strands(
+                        texture(HAIR[style], true),
+                        hair_color * 1.65 + Vec3::splat(0.035),
+                    )
                 }
             } else {
                 default()
             }),
-            hairline: materials.add(StandardMaterial {
-                alpha_mode: AlphaMode::Blend,
-                ..photo(texture(OTHER[2], false), 0.8)
-            }),
+            hairline: fine_hair.clone(),
             brows: materials.add(StandardMaterial {
                 alpha_mode: AlphaMode::Blend,
-                ..strands(texture(BROW[look.brows as usize], true), hair_color * 0.8)
+                ..strands(
+                    texture(BROW[look.brows as usize], true),
+                    hair_color * 0.48 + Vec3::splat(0.018),
+                )
             }),
             lashes: materials.add(StandardMaterial {
                 alpha_mode: AlphaMode::Blend,
-                ..strands(texture(OTHER[3], true), Vec3::splat(0.03))
+                ..strands(texture(OTHER[2], true), Vec3::splat(0.03))
             }),
-            beard: materials.add(StandardMaterial {
-                // Stubble is too fine to make out single hairs.
-                alpha_mode: if look.beard == 1 {
-                    AlphaMode::Blend
-                } else {
-                    AlphaMode::Mask(0.5)
-                },
-                ..photo(texture(OTHER[2], false), 0.8)
-            }),
+            beard: fine_hair,
             outfit: materials.add(StandardMaterial {
                 normal_map_texture: OUTFIT_NORMAL
                     .get(look.outfit as usize)
@@ -214,9 +239,12 @@ impl People {
                 cull_mode: None,
                 ..photo(texture(OUTFIT[look.outfit as usize], true), 0.9)
             }),
-            shoes: materials.add(photo(texture(OTHER[6], true), 0.6)),
-            teeth: materials.add(photo(texture(OTHER[4], true), 0.3)),
-            tongue: materials.add(photo(texture(OTHER[5], true), 0.35)),
+            shoes: materials.add(photo(texture(OTHER[5], true), 0.6)),
+            teeth: materials.add(StandardMaterial {
+                base_color: Color::srgb(0.67, 0.63, 0.56),
+                ..photo(texture(OTHER[3], true), 0.48)
+            }),
+            tongue: materials.add(photo(texture(OTHER[4], true), 0.35)),
             eyes: materials.add(StandardMaterial {
                 reflectance: 0.6,
                 ..photo(texture(IRIS[look.eyes as usize], true), 0.12)

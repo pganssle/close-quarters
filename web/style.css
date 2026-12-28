@@ -26,8 +26,8 @@ canvas { display: block; outline: none; }
 .row .bar { flex: 1; }
 
 #lens { inset: 0; background: radial-gradient(ellipse at center, transparent 55%, #02060880 100%),
-  repeating-linear-gradient(0deg, #0000 0 2px, #00000012 2px 3px); }
-#grain { inset: 0; opacity: .055; animation: grain .5s steps(1) infinite; }
+  repeating-linear-gradient(0deg, #0000 0 2px, #00000005 2px 3px); }
+#grain { inset: 0; opacity: .022; animation: grain .5s steps(1) infinite; }
 @keyframes grain { 0% { background-position: 0 0; } 20% { background-position: 37px 91px; }
   40% { background-position: 103px 24px; } 60% { background-position: 71px 65px; } 80% { background-position: 12px 110px; } }
 #static { inset: 0; width: 100%; height: 100%; image-rendering: pixelated; }

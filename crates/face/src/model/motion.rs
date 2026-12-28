@@ -208,6 +208,8 @@ impl Skeleton {
         let phase = m.cycle * TAU;
         let moving = m.travel.length();
         let sway = phase.sin() * moving;
+        let drive = m.run * m.travel.z * (1.0 - m.duck);
+        let twist = phase.cos() * (0.10 * m.travel.z + 0.12 * drive);
         let bounce = (2.0 * phase).cos() * moving;
         let down = m.compression;
         let fall = m.fall;
@@ -220,16 +222,16 @@ impl Skeleton {
         j[0] = Joint::at(
             r[0],
             pelvis,
-            Quat::from_rotation_x(0.85 * m.duck)
-                * Quat::from_rotation_y(0.11 * phase.cos() * m.travel.z),
+            Quat::from_rotation_x(0.85 * m.duck) * Quat::from_rotation_y(-twist),
         );
-        let lean =
-            0.09 + 1.40 * m.duck + 0.13 * m.travel.z + 0.31 * down - 0.14 * m.hit - 0.09 * m.recoil;
+        let lean = 0.09 + 1.40 * m.duck + 0.13 * m.travel.z + 0.21 * drive + 0.31 * down
+            - 0.27 * m.hit
+            - 0.09 * m.recoil;
         let chest = Quat::from_rotation_z(-0.12 * m.travel.x - 0.15 * m.hit)
             * Quat::from_rotation_x(lean + 0.014 * m.breath)
-            * Quat::from_rotation_y(-0.20 - 0.10 * phase.cos() * m.travel.z + 0.14 * m.turn);
+            * Quat::from_rotation_y(-0.20 + twist + 0.14 * m.turn - 0.21 * m.hit);
         j[CHEST] = Joint::at(r[CHEST], j[0].point(r[CHEST]), chest);
-        let head = Quat::from_rotation_y(0.42 * m.turn)
+        let head = Quat::from_rotation_y(0.42 * m.turn - 0.14 * m.hit)
             * Quat::from_rotation_x(0.04 + 0.32 * m.reload - 0.21 * m.hit + 0.4 * fall);
         j[NECK] = Joint::at(r[NECK], j[CHEST].point(r[NECK]), chest.slerp(head, 0.55));
         j[HEAD] = Joint::at(r[HEAD], j[NECK].point(r[HEAD]), head);
@@ -271,7 +273,9 @@ impl Skeleton {
         hold = hold.lerp(shoulder + Vec3::new(-0.24, -0.28, 0.09), fall);
         let aim = Quat::from_rotation_y(0.035 * sway - 0.45 * reload - 0.75 * fall)
             * Quat::from_rotation_x(
-                0.82 * heal + 0.05 * moving + 0.05 * m.airborne - 0.19 * kick - 0.43 * reload,
+                0.82 * heal + 0.05 * moving + 0.22 * m.run + 0.05 * m.airborne
+                    - 0.19 * kick
+                    - 0.43 * reload,
             )
             * Quat::from_rotation_z(0.65 * reload);
         let support = if long {
@@ -376,6 +380,14 @@ impl Skeleton {
                 bone.translation = pivot + tilt * (bone.translation - pivot);
                 bone.rotation = tilt * bone.rotation;
             }
+            // The weapon slips out of the hand as the shoulder hits the floor.
+            let loose = super::smoothstep(0.55, 1.0, fall);
+            let grounded = Quat::from_rotation_y(-0.42) * Quat::from_rotation_x(1.48);
+            pose.weapon.rotation = pose.weapon.rotation.slerp(grounded, loose);
+            pose.weapon.translation = pose
+                .weapon
+                .translation
+                .lerp(Vec3::new(-0.66, floor - 0.008, -0.93), loose);
         }
         pose
     }
@@ -503,6 +515,23 @@ mod tests {
             assert!(a.joints[i].point(*rest).distance(b.joints[i].point(*rest)) < 0.001);
         }
         assert!(a.weapon.translation.distance(b.weapon.translation) < 0.001);
+    }
+
+    #[test]
+    fn a_fallen_weapon_lies_flat_and_clear_of_the_grip() {
+        let kit = kit();
+        let s = kit.skeleton(&kit.person(&Look::random(3)));
+        let p = s.pose(
+            Motion {
+                fall: 1.0,
+                ..Motion::default()
+            },
+            Grip::Rifle,
+        );
+        let wrist = p.joints[HAND + 1].point(s.0[HAND + 1]);
+        let grip = p.weapon.point(Vec3::NEG_X * 0.30);
+        assert!(wrist.distance(grip) > 0.18);
+        assert!((p.weapon.rotation * Vec3::X).y.abs() < 0.001);
     }
 
     #[test]

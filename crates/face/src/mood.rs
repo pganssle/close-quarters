@@ -144,6 +144,7 @@ pub struct Mood {
     glance: Option<(f32, f32)>,
     time: f32,
     blink_in: f32,
+    breathing: f32,
     /// Position in the walk cycle, for the head bob.
     stride: f32,
     shown: Expression,
@@ -158,6 +159,7 @@ impl Default for Mood {
             glance: None,
             time: 0.0,
             blink_in: 2.0,
+            breathing: 0.0,
             stride: 0.0,
             shown: Expression::default(),
         }
@@ -236,7 +238,10 @@ impl Mood {
         // A browser tab that was in the background comes back with a huge step.
         let dt = dt.clamp(0.0, 0.1);
         self.time += dt;
-        self.stride += dt * now.speed * 9.0;
+        self.stride += dt * now.speed * 11.5;
+        // Keep the same breath as exertion changes. A faster rate should
+        // never skip straight from the inhale to the following exhale.
+        self.breathing += dt * (1.52 + now.speed * 0.65 + 3.8 * (1.0 - now.breath) + self.fear);
 
         let f = &mut self.feelings;
         let fade = |feeling: &mut f32, seconds: f32| *feeling *= (-dt / seconds).exp();
@@ -276,7 +281,13 @@ impl Mood {
             // Applied after easing, which would swallow anything this quick.
             if self.blink_in < 0.0 {
                 let phase = -self.blink_in / BLINK;
-                shown.lids *= 1.0 - (phase * std::f32::consts::PI).sin();
+                // Lids shut faster than they reopen.
+                let closed = if phase < 0.34 {
+                    phase / 0.34
+                } else {
+                    (1.0 - phase) / 0.66
+                };
+                shown.lids *= 1.0 - closed * closed * (3.0 - 2.0 * closed);
             }
             if now.speaking {
                 // Syllables, without any claim to match the words.
@@ -286,6 +297,13 @@ impl Mood {
             shown.head.x += self.knock.x;
             shown.head.y += self.knock.y;
             let bob = now.speed.min(1.6);
+            let breath = self.breathing.sin();
+            let inhale = breath * (0.00135 + 0.0019 * (1.0 - now.breath));
+            shown.shake += Vec3::new(0.00055 * (self.time * 1.8).sin(), inhale, inhale * 0.75);
+            shown.head.y += 0.009 * breath + 0.012 * bob * (self.stride * 2.0 - 0.36).sin();
+            shown.head.z +=
+                0.012 * (self.time * 1.1).sin() + 0.021 * bob * (self.stride - 0.3).sin();
+            shown.brow_raise.x += 0.027 * (self.time * 1.41).sin();
             shown.shake += Vec3::new(
                 self.stride.sin() * 0.004,
                 -(self.stride * 2.0).cos() * 0.005,
@@ -309,7 +327,7 @@ impl Mood {
         } = self.feelings;
         let fear = self.fear;
         let tired = ((0.5 - now.breath) * 2.0).clamp(0.0, 1.0);
-        let panting = tired * (0.5 + 0.5 * (self.time * 11.0).sin());
+        let panting = tired * (0.5 + 0.5 * (self.breathing - 0.5).sin());
         let locked = threat.is_some_and(|t| t.on_target);
         let lock = if locked { 1.0 } else { 0.0 };
 
@@ -334,9 +352,9 @@ impl Mood {
             }
             None => {
                 // Idle scanning, held in steps the way real eyes jump.
-                let step = (self.time * 0.9).floor();
+                let step = (self.time * 0.86 + 0.22 * (self.time * 1.28).sin()).floor();
                 let x = (step * 12.9898).sin() * 0.16;
-                (Vec2::new(x, (step * 4.1).cos() * 0.05), x * 0.2)
+                (Vec2::new(x, (step * 4.1).cos() * 0.045), x * 0.45)
             }
         };
 
@@ -367,10 +385,10 @@ impl Mood {
                 .clamp(0.0, 1.0),
             mouth_width: (pain * 0.7 + joy * 0.8 + effort * 0.5 + fear * 0.3 - shock * 0.7)
                 .clamp(-1.0, 1.0),
-            smile: (joy * 1.1 + relief * 0.7 - pain * 0.7 - fear * 0.7 - annoyance * 0.8)
+            smile: (joy * 0.76 + relief * 0.42 - pain * 0.7 - fear * 0.7 - annoyance * 0.8)
                 .clamp(-1.0, 1.0),
             smirk: (lock * 0.8 * (1.0 - fear) - annoyance * 0.5).clamp(-1.0, 1.0),
-            teeth: (effort * 0.9 + pain * 0.7 + (fear - 0.45).max(0.0) * 1.2).clamp(0.0, 1.0),
+            teeth: (effort * 0.50 + pain * 0.55 + (fear - 0.52).max(0.0) * 0.56).clamp(0.0, 1.0),
             head: Vec3::new(
                 turn,
                 -tired * 0.08 + if now.reloading || now.healing { -0.16 } else { 0.0 }
@@ -396,7 +414,9 @@ impl Mood {
         let s = &mut self.shown;
         s.gaze = s.gaze.lerp(target.gaze, eyes);
         s.brow_raise = s.brow_raise.lerp(target.brow_raise, quick);
-        s.head = s.head.lerp(target.head, quick);
+        s.head = s
+            .head
+            .lerp(target.head, if alive { toward(0.12) } else { quick });
         s.shake = s.shake.lerp(target.shake, quick);
         for (value, goal, rate) in [
             (&mut s.brow_anger, target.brow_anger, quick),
@@ -482,6 +502,29 @@ mod tests {
             threat: Some(threat),
             ..FINE
         }
+    }
+
+    #[test]
+    fn the_eyes_lead_the_head_when_acquiring_a_target() {
+        let mut mood = Mood::default();
+        let target = seeing(0.65);
+        let first = mood.update(&target, 0.05);
+        let settled = settle(&mut mood, &target, 0.6);
+        assert!(first.gaze.x / settled.gaze.x > first.head.x / settled.head.x);
+    }
+
+    #[test]
+    fn blinking_closes_quickly_and_recovers() {
+        let mut mood = Mood {
+            blink_in: 0.0,
+            ..Mood::default()
+        };
+        let closed = mood.update(&FINE, BLINK * 0.34);
+        let opening = mood.update(&FINE, BLINK * 0.33);
+        let open = mood.update(&FINE, BLINK * 0.34);
+        assert!(closed.lids < 0.01);
+        assert!((0.4..0.6).contains(&opening.lids));
+        assert!(open.lids > 0.99);
     }
 
     #[test]
